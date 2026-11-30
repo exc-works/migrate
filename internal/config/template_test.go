@@ -64,7 +64,7 @@ func TestTemplateMatrixRoundTrips(t *testing.T) {
 					}
 					filename := "config." + format
 					var decoded FileConfig
-					if err := decodeConfig(filename, data, &decoded); err != nil {
+					if err := decodeConfig(filename, data, &decoded, false); err != nil {
 						t.Fatal(err)
 					}
 					if !reflect.DeepEqual(cfg, decoded) {
@@ -92,7 +92,7 @@ func TestTemplateEscapingAndProxyAuthentication(t *testing.T) {
 			t.Fatal(err)
 		}
 		var decoded FileConfig
-		if err := decodeConfig("config."+format, data, &decoded); err != nil {
+		if err := decodeConfig("config."+format, data, &decoded, false); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(cfg, decoded) {
@@ -148,7 +148,7 @@ func TestTemplateShardCountsAndNames(t *testing.T) {
 				t.Fatal(err)
 			}
 			var decoded FileConfig
-			if err := decodeConfig("config."+format, data, &decoded); err != nil || !reflect.DeepEqual(cfg, decoded) {
+			if err := decodeConfig("config."+format, data, &decoded, false); err != nil || !reflect.DeepEqual(cfg, decoded) {
 				t.Fatalf("shard count %d failed %s round trip: %v", tc.count, format, err)
 			}
 		}

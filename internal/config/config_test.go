@@ -25,6 +25,28 @@ func TestReplaceEnvVarMissing(t *testing.T) {
 	}
 }
 
+func TestReadExpandsConfigValuesOnce(t *testing.T) {
+	t.Setenv("MIGRATE_TEST_SOURCE", "custom_migrations")
+	t.Setenv("MIGRATE_TEST_DSN", "${MIGRATE_TEST_NESTED_DSN}")
+	t.Setenv("MIGRATE_TEST_NESTED_DSN", "unexpected-second-expansion")
+	unsetEnvForTest(t, "literal_target")
+	path := writeConfigTestFile(t, t.TempDir(), DefaultJSONFilename, `{
+  "migration_source":"${MIGRATE_TEST_SOURCE}",
+  "data_sources":{"${literal_target}":{"data_source_name":"${MIGRATE_TEST_DSN}"}}
+}`)
+	project, err := ReadProject(path, "")
+	if err != nil || project.MigrationSource != "${MIGRATE_TEST_SOURCE}" {
+		t.Fatalf("ReadProject should defer env expansion, got %+v, err=%v", project, err)
+	}
+	cfg, err := Read(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MigrationSource != "custom_migrations" || cfg.DataSources["${literal_target}"].DataSourceName != "${MIGRATE_TEST_NESTED_DSN}" {
+		t.Fatal("configuration values should expand once and data source names should remain literal")
+	}
+}
+
 func TestReadParsesConfigWithSpecialPasswordCharacters(t *testing.T) {
 	unsetEnvForTest(t, "HOST")
 	unsetEnvForTest(t, "PORT")

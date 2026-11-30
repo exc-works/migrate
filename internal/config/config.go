@@ -8,36 +8,51 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
-	"github.com/exc-works/migrate/internal/dialect"
+	godefault "github.com/exc-works/go-default"
 	"github.com/exc-works/migrate/internal/tunnel"
+	"github.com/go-playground/validator/v10"
 )
 
+var configValidator = validator.New(validator.WithRequiredStructEnabled())
+
+// FileConfig is the YAML or JSON configuration for a migration project.
 type FileConfig struct {
-	DataSources       map[string]DataSourceConfig `json:"data_sources,omitempty" yaml:"data_sources,omitempty"`
-	SSHTunnel         *tunnel.Options             `json:"ssh_tunnel,omitempty" yaml:"ssh_tunnel,omitempty"`
-	SchemaName        string                      `json:"schema_name" yaml:"schema_name"`
-	Dialect           string                      `json:"dialect" yaml:"dialect"`
+	DataSources       map[string]DataSourceConfig `json:"data_sources,omitempty" yaml:"data_sources,omitempty" mapstructure:"-" validate:"omitnil,min=1"`
+	SSHTunnel         *tunnel.Options             `json:"ssh_tunnel,omitempty" yaml:"ssh_tunnel,omitempty" mapstructure:"-"`
+	SchemaName        string                      `json:"schema_name" yaml:"schema_name" default:"migration_schema"`
+	Dialect           string                      `json:"dialect" yaml:"dialect" default:"postgres"`
 	DataSourceName    string                      `json:"data_source_name,omitempty" yaml:"data_source_name,omitempty"`
 	WorkingDirectory  string                      `json:"working_directory" yaml:"working_directory"`
 	MigrateOutOfOrder bool                        `json:"migrate_out_of_order" yaml:"migrate_out_of_order"`
-	LoggerLevel       string                      `json:"logger_level" yaml:"logger_level"`
-	MigrationSource   string                      `json:"migration_source" yaml:"migration_source"`
-	ScriptTimeout     string                      `json:"script_timeout,omitempty" yaml:"script_timeout,omitempty"`
+	LoggerLevel       string                      `json:"logger_level" yaml:"logger_level" default:"info"`
+	MigrationSource   string                      `json:"migration_source" yaml:"migration_source" default:"migrations"`
+	ScriptTimeout     time.Duration               `json:"-" yaml:"-" mapstructure:"script_timeout"`
 	ScriptMaxRows     int                         `json:"script_max_rows,omitempty" yaml:"script_max_rows,omitempty"`
 	ScriptMaxBytes    int64                       `json:"script_max_bytes,omitempty" yaml:"script_max_bytes,omitempty"`
+
+	// ErrorHookTimeout is the shared time limit for the hooks in an error phase.
+	// Zero lets the migration service use its default.
+	ErrorHookTimeout time.Duration `json:"-" yaml:"-" mapstructure:"error_hook_timeout"`
+	// Hooks configures the ordered lifecycle hooks for each migration target.
+	Hooks *HooksConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 }
 
 func Read(path, workingDir string) (*FileConfig, error) {
-	cfg, resolvedPath, err := readProject(path, workingDir)
+	cfg, resolvedPath, err := readProject(path, workingDir, true)
 	if err != nil {
+		return nil, err
+	}
+	baseDir := filepath.Dir(resolvedPath)
+	if err := resolveHooksConfig(cfg, baseDir); err != nil {
 		return nil, err
 	}
 	if cfg.DataSources != nil {
 		if cfg.DataSourceName != "" {
 			return nil, errors.New("data_source_name and data_sources are mutually exclusive")
 		}
-		if len(cfg.DataSources) == 0 {
+		if err := configValidator.StructPartial(cfg, "DataSources"); err != nil {
 			return nil, errors.New("data_sources must not be empty")
 		}
 		for _, target := range cfg.Targets() {
@@ -45,7 +60,7 @@ func Read(path, workingDir string) (*FileConfig, error) {
 				return nil, errors.New("data source name must not be empty")
 			}
 			effective := target.Config
-			if err := resolveConnection(&effective, filepath.Dir(resolvedPath)); err != nil {
+			if err := resolveConnection(&effective, baseDir); err != nil {
 				return nil, fmt.Errorf("data source %q: %w", target.Name, err)
 			}
 			cfg.DataSources[target.Name] = DataSourceConfig{
@@ -53,50 +68,41 @@ func Read(path, workingDir string) (*FileConfig, error) {
 				SSHTunnel:      effective.SSHTunnel,
 			}
 		}
-	} else if err := resolveConnection(cfg, filepath.Dir(resolvedPath)); err != nil {
+	} else if err := resolveConnection(cfg, baseDir); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
-// ReadProject reads migration-generation settings without resolving connection
-// credentials. Database commands use Read for full connection validation.
+// ReadProject reads migration-generation settings and defers environment expansion.
+// Database commands use Read to resolve the full configuration.
 func ReadProject(path, workingDir string) (*FileConfig, error) {
-	cfg, _, err := readProject(path, workingDir)
+	cfg, _, err := readProject(path, workingDir, false)
 	return cfg, err
 }
 
-func readProject(path, workingDir string) (*FileConfig, string, error) {
+func readProject(path, workingDir string, expandEnv bool) (*FileConfig, string, error) {
 	content, resolvedPath, err := readConfigFile(path, workingDir)
 	if err != nil {
 		return nil, "", err
 	}
-	var cfg FileConfig
-	if err := decodeConfig(resolvedPath, content, &cfg); err != nil {
+	cfg := FileConfig{WorkingDirectory: workingDir}
+	if err := decodeConfig(resolvedPath, content, &cfg, expandEnv); err != nil {
 		return nil, "", err
 	}
-	if workingDir != "" {
-		cfg.WorkingDirectory = workingDir
+	if err := godefault.Struct(&cfg); err != nil {
+		return nil, "", fmt.Errorf("apply configuration defaults: %w", err)
 	}
-	applyDefaults(&cfg)
 	if _, err := cfg.ScriptOptions(); err != nil {
+		return nil, "", err
+	}
+	if err := validateHooksStructure(&cfg); err != nil {
 		return nil, "", err
 	}
 	return &cfg, resolvedPath, nil
 }
 
 func resolveTunnelConfig(o *tunnel.Options, base string) error {
-	fields := []*string{&o.Host, &o.User, &o.Auth.Type, &o.Auth.KeyFile, &o.KnownHostsFile, &o.ConnectTimeout, &o.KeepaliveInterval, &o.KeepaliveTimeout}
-	if o.Proxy != nil {
-		fields = append(fields, &o.Proxy.Type, &o.Proxy.Address, &o.Proxy.Username)
-	}
-	for _, field := range fields {
-		value, err := ReplaceEnvVar(*field)
-		if err != nil {
-			return errors.New("missing environment variable in ssh_tunnel configuration")
-		}
-		*field = value
-	}
 	normalized, err := o.Normalize()
 	if err != nil {
 		return err
@@ -153,21 +159,6 @@ func jsonErrorLocation(content []byte, offset int64) (int, int) {
 	return line, column
 }
 
-func applyDefaults(cfg *FileConfig) {
-	if cfg.SchemaName == "" {
-		cfg.SchemaName = "migration_schema"
-	}
-	if cfg.Dialect == "" {
-		cfg.Dialect = dialect.NamePostgres
-	}
-	if cfg.LoggerLevel == "" {
-		cfg.LoggerLevel = "info"
-	}
-	if cfg.MigrationSource == "" {
-		cfg.MigrationSource = "migrations"
-	}
-}
-
 var envPattern = regexp.MustCompile(`\$\{([^:}]+)(?::([^}]*))?\}`)
 
 func ReplaceEnvVar(in string) (string, error) {
@@ -195,12 +186,11 @@ func ReplaceEnvVar(in string) (string, error) {
 }
 
 func DefaultTemplate() FileConfig {
-	return FileConfig{
-		SchemaName:        "migration_schema",
-		Dialect:           dialect.NamePostgres,
-		DataSourceName:    "host=127.0.0.1 port=5432 user=${DB_USER:postgres} password=${DB_PASSWORD:change_me} dbname=${DB_NAME:postgres} sslmode=disable",
-		MigrateOutOfOrder: false,
-		LoggerLevel:       "info",
-		MigrationSource:   "migrations",
+	cfg := FileConfig{
+		DataSourceName: "host=127.0.0.1 port=5432 user=${DB_USER:postgres} password=${DB_PASSWORD:change_me} dbname=${DB_NAME:postgres} sslmode=disable",
 	}
+	if err := godefault.Struct(&cfg); err != nil {
+		panic(err)
+	}
+	return cfg
 }

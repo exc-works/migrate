@@ -17,11 +17,24 @@ type Target struct {
 	Config FileConfig
 }
 
+func usesSharedTunnel(sources map[string]DataSourceConfig) bool {
+	if len(sources) == 0 {
+		return true
+	}
+	for _, source := range sources {
+		if source.SSHTunnel == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Targets expands shared options into independent, sorted configurations.
 // Read resolves the effective connection settings before returning a config.
 func (cfg FileConfig) Targets() []Target {
 	if cfg.DataSources == nil {
 		cfg.SSHTunnel = cloneTunnel(cfg.SSHTunnel)
+		cfg.Hooks = cloneHooks(cfg.Hooks)
 		return []Target{{
 			Name:   "default",
 			Config: cfg,
@@ -43,6 +56,7 @@ func (cfg FileConfig) Targets() []Target {
 			effective.SSHTunnel = cfg.SSHTunnel
 		}
 		effective.SSHTunnel = cloneTunnel(effective.SSHTunnel)
+		effective.Hooks = cloneHooks(cfg.Hooks)
 		targets = append(targets, Target{
 			Name:   name,
 			Config: effective,
@@ -64,14 +78,9 @@ func cloneTunnel(options *tunnel.Options) *tunnel.Options {
 }
 
 func resolveConnection(cfg *FileConfig, base string) error {
-	dsn, err := ReplaceEnvVar(cfg.DataSourceName)
-	if err != nil {
-		return err
-	}
-	if dsn == "" {
+	if cfg.DataSourceName == "" {
 		return errors.New("data_source_name must be set")
 	}
-	cfg.DataSourceName = dsn
 	if cfg.SSHTunnel != nil {
 		return resolveTunnelConfig(cfg.SSHTunnel, base)
 	}

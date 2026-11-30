@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/exc-works/migrate/internal/dialect"
 	"github.com/exc-works/migrate/internal/tunnel"
 	"go.yaml.in/yaml/v3"
 )
@@ -29,6 +30,10 @@ func TestConfigurationDiscovery(t *testing.T) {
 		cfg, err := Read("", dir)
 		if err != nil || cfg.DataSourceName != want || cfg.WorkingDirectory != dir {
 			t.Fatalf("discovery: cfg=%+v err=%v, want %s", cfg, err, want)
+		}
+		if cfg.SchemaName != "migration_schema" || cfg.Dialect != dialect.NamePostgres ||
+			cfg.LoggerLevel != "info" || cfg.MigrationSource != "migrations" {
+			t.Fatal("discovered configuration is missing project defaults")
 		}
 	}
 	check("json")
@@ -69,6 +74,18 @@ func TestDiscoveryDoesNotHideUnreadableOrDanglingFile(t *testing.T) {
 	}
 }
 
+func TestWorkingDirectoryOverrideSkipsFileEnvironmentExpansion(t *testing.T) {
+	unsetEnvForTest(t, "MIGRATE_UNUSED_WORKING_DIRECTORY")
+	dir := t.TempDir()
+	writeConfigTestFile(t, dir, DefaultYAMLFilename, `data_source_name: example
+working_directory: "${MIGRATE_UNUSED_WORKING_DIRECTORY}"
+`)
+	cfg, err := Read(DefaultYAMLFilename, dir)
+	if err != nil || cfg.WorkingDirectory != dir {
+		t.Fatalf("explicit working directory should override the file, got %+v, err=%v", cfg, err)
+	}
+}
+
 func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 	t.Setenv("MIGRATE_MULTI_EXAMPLE_DSN", "example://db/query?text=a#b")
 	t.Setenv("MIGRATE_MULTI_EXAMPLE_HOST", "bastion.example")
@@ -80,11 +97,11 @@ func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 			Proxy: &tunnel.ProxyOptions{Type: tunnel.ProxySOCKS5, Address: "proxy.example:1080"},
 		},
 		DataSources: map[string]DataSourceConfig{
-			"b": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
-			"a": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
-			"c": {DataSourceName: "override", SSHTunnel: &tunnel.Options{Host: "other.example", User: "other", Auth: tunnel.AuthOptions{Type: tunnel.AuthAgent}}},
+			"Shard.A": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
+			"shard.b": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
+			"z":       {DataSourceName: "override", SSHTunnel: &tunnel.Options{Host: "other.example", User: "other", Auth: tunnel.AuthOptions{Type: tunnel.AuthAgent}}},
 		},
-		ScriptTimeout: "1m", ScriptMaxRows: 24, ScriptMaxBytes: 4096,
+		ScriptMaxRows: 24, ScriptMaxBytes: 4096,
 	}
 	jsonBytes, err := json.Marshal(input)
 	if err != nil {
@@ -109,7 +126,7 @@ func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 		t.Fatal("YAML and JSON configurations differ")
 	}
 	targets := yamlConfig.Targets()
-	if len(targets) != 3 || targets[0].Name != "a" || targets[1].Name != "b" || targets[2].Name != "c" {
+	if len(targets) != 3 || targets[0].Name != "shard.a" || targets[1].Name != "shard.b" || targets[2].Name != "z" {
 		t.Fatalf("target ordering: %+v", targets)
 	}
 	for _, target := range targets {
@@ -125,7 +142,7 @@ func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 	}
 	targets[0].Config.SSHTunnel.Host = "changed.example"
 	targets[0].Config.SSHTunnel.Proxy.Address = "changed.example:1080"
-	if targets[1].Config.SSHTunnel.Host != "bastion.example" || targets[1].Config.SSHTunnel.Proxy.Address != "proxy.example:1080" || yamlConfig.SSHTunnel.Host != "${MIGRATE_MULTI_EXAMPLE_HOST}" {
+	if targets[1].Config.SSHTunnel.Host != "bastion.example" || targets[1].Config.SSHTunnel.Proxy.Address != "proxy.example:1080" || yamlConfig.SSHTunnel.Host != "bastion.example" {
 		t.Fatal("effective SSH options share mutable state")
 	}
 }
@@ -134,7 +151,6 @@ func TestInvalidYAMLIsSanitized(t *testing.T) {
 	for _, input := range []string{
 		"data_source_name: [private-example-value\n",
 		"data_source_name: first\ndata_source_name: private-example-value\n",
-		"data_source_name: first\n---\ndata_source_name: private-example-value\n",
 		"ssh_tunnel: private-example-value\ndata_source_name: first\n",
 		"- private-example-value\n",
 		"null\n",
@@ -157,9 +173,13 @@ func TestMultiConfigurationValidation(t *testing.T) {
 	for _, input := range []string{
 		`{"data_source_name":"single","data_sources":{"a":{"data_source_name":"multi"}}}`,
 		`{"data_sources":{}}`,
+		`{"data_source_name":"single","data_sources":{}}`,
 		`{"data_sources":{" ":{"data_source_name":"example"}}}`,
 		`{"data_sources":{"a":{}}}`,
+		`{"data_sources":{"a":{},"b":{"data_source_name":"example"}}}`,
 		`{"data_sources":{"a":{"data_source_name":"${MIGRATE_UNSET_EXAMPLE}"}}}`,
+		`{"data_source_name":"example","ssh_tunnel":{}}`,
+		`{"data_sources":{"a":{"data_source_name":"example","ssh_tunnel":{}}}}`,
 	} {
 		t.Run(input, func(t *testing.T) {
 			unsetEnvForTest(t, "MIGRATE_UNSET_EXAMPLE")
@@ -178,6 +198,32 @@ func TestMultiConfigurationValidation(t *testing.T) {
 	cfg, err := Read(path, "")
 	if err != nil || cfg.Targets()[0].Config.SSHTunnel != nil {
 		t.Fatalf("direct connection: %+v %v", cfg, err)
+	}
+}
+
+func TestSharedSSHTunnelExpandsOnlyWhenInherited(t *testing.T) {
+	unsetEnvForTest(t, "MIGRATE_SHARED_SSH_HOST")
+	dir := t.TempDir()
+	const shared = `ssh_tunnel:
+  host: "${MIGRATE_SHARED_SSH_HOST}"
+  user: example
+  auth: {type: agent}
+data_sources:
+  first:
+    data_source_name: example
+`
+	path := writeConfigTestFile(t, dir, DefaultYAMLFilename, shared+`    ssh_tunnel:
+      host: target.example
+      user: example
+      auth: {type: agent}
+`)
+	cfg, err := Read(path, "")
+	if err != nil || cfg.Targets()[0].Config.SSHTunnel.Host != "target.example" {
+		t.Fatalf("target SSH settings should override the shared settings, err=%v", err)
+	}
+	writeConfigTestFile(t, dir, DefaultYAMLFilename, shared)
+	if _, err := Read(path, ""); err == nil || !strings.Contains(err.Error(), "missing environment variable") {
+		t.Fatalf("expected missing environment error for inherited SSH settings, got %v", err)
 	}
 }
 

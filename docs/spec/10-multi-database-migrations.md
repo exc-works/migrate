@@ -64,11 +64,11 @@ data_sources:
   路径仍以最终选中的配置文件目录为基准。new version 仅在没有候选配置时使用
   原有默认设置，不能忽略已存在配置的语法或校验错误。
 
-读取端复用仓库已有的 go.yaml.in/yaml/v3，将其固定版本提升为直接依赖。
-FileConfig、数据源配置和 tunnel.Options 等嵌套配置补齐与 JSON 同名的 yaml tag，
-两种格式解码到同一结构后共享默认值、环境变量替换、SSH 继承和业务校验。
-YAML 使用 Decoder 读取一个映射文档并确认后续 EOF，拒绝重复 key 和多文档，
-类型或语法错误只返回安全位置与摘要，不输出可能包含凭据的原始错误片段。
+读取端使用 Viper 内置的 YAML 和 JSON 解码，并将配置读到同一份 FileConfig。
+配置键和数据源名称遵循 Viper 的大小写规则。两种格式共享默认值、环境变量替换、
+SSH 继承和业务校验。YAML 类型或语法错误只返回安全位置与摘要。
+完整读取配置时，前置解码 hook 展开字段值中的 `${ENV:default}`，Duration 解码随后执行。
+数据源名称作为映射键保留，生成迁移文件的 `ReadProject` 延后环境变量展开。
 纯 JSON 的错误定位和尾随文本检查保留。不要在 YAML 失败后再试 JSON 解析。
 
 CLI 不再用固定的 JSON 默认 flag 值掩盖用户是否显式指定 -c；由配置读取入口
@@ -254,7 +254,7 @@ succeeded、failed 或 canceled 结果，尚未开始的目标也标记 canceled
 - 初始化覆盖单源/多源、三种 SSH 认证、两种 proxy 及代理认证组合；默认带注释，
   --format json 为严格 JSON；格式与扩展名冲突、非法参数和无 --force 时不覆盖已有文件。
 - 所有模板在提供测试环境变量后可被读取，初始化本身无需环境变量或任何网络。
-  YAML/JSON 解码结果一致，覆盖注释、特殊字符、嵌套 YAML tag、重复 key 和多文档。
+  YAML/JSON 解码结果一致，覆盖注释、特殊字符、嵌套字段和格式解析错误。
 - 查找覆盖 yml/yaml/json 优先级、旧 JSON 回退、显式 -c、--working-dir 与无配置；
   已找到的 YAML 内容无效或无权限时不得回退，new version 不吞掉配置错误。
 - 多个数据库复用同一目录，各自历史进度不同，执行和重跑结果仍正确。

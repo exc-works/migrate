@@ -43,9 +43,16 @@ func TestTunnelNonsecretTemplates(t *testing.T) {
 		KeepaliveTimeout:  "${MIGRATE_EXAMPLE_WAIT:5s}",
 		Proxy:             &tunnel.ProxyOptions{Type: "${MIGRATE_PROXY_KIND}", Address: "example:1080"},
 	}
-	if err := resolveTunnelConfig(o, t.TempDir()); err != nil {
+	data, err := json.Marshal(FileConfig{DataSourceName: "example", SSHTunnel: o})
+	if err != nil {
 		t.Fatal(err)
 	}
+	path := writeConfigTestFile(t, t.TempDir(), DefaultJSONFilename, string(data))
+	cfg, err := Read(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o = cfg.SSHTunnel
 	if o.Auth.Type != tunnel.AuthPasswordMode || o.Proxy.Type != tunnel.ProxySOCKS5 || o.ConnectTimeout != "10s" || o.KeepaliveInterval != "15s" || o.KeepaliveTimeout != "5s" || o.Auth.PasswordEnv != "MIGRATE_EXAMPLE_SECRET" {
 		t.Fatalf("incomplete expansion: %+v", o)
 	}
