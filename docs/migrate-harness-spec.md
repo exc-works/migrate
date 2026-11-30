@@ -16,6 +16,7 @@
 10. [09-ssh-tunnel.md](./spec/09-ssh-tunnel.md)（SSH 隧道、代理与交付约束）
 11. [10-multi-database-migrations.md](./spec/10-multi-database-migrations.md)（同一套迁移并发执行到多库的技术方案）
 12. [11-multi-database-pr-stack.md](./spec/11-multi-database-pr-stack.md)（多库编排 PR stack 与分层验收计划）
+13. [12-lifecycle-hooks.md](./spec/12-lifecycle-hooks.md)（Run 级与 Step 级生命周期 Hook 技术方案）
 
 ## 使用方式
 
