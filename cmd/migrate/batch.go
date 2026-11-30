@@ -98,7 +98,7 @@ func runMultiCommand(cmd *cobra.Command, args []string, cfg *config.FileConfig, 
 				return terminalHostKey(ctx, stderr, info)
 			}
 		}
-		svc, cleanup, err := newCommandService(ctx, &c, prompt, hostKeyPrompt, logs, &payload.plan)
+		svc, cleanup, err := newTargetCommandService(ctx, &c, name, prompt, hostKeyPrompt, logs, &payload.plan)
 		if err != nil {
 			return err
 		}

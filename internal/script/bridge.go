@@ -15,6 +15,10 @@ import (
 
 // Execute binds only a narrow, synchronous database capability to the entrypoint.
 func (i *Invocation) Execute(ctx context.Context, db Database, dialect string) error {
+	return i.execute(ctx, db, dialect, nil)
+}
+
+func (i *Invocation) execute(ctx context.Context, db Database, dialect string, event *HookScriptEvent) error {
 	capability, supported := Capability(dialect)
 	if !supported {
 		return errors.New("script dialect is unsupported")
@@ -33,7 +37,7 @@ func (i *Invocation) Execute(ctx context.Context, db Database, dialect string) e
 		}
 		return failure
 	}
-	err := i.Run(ctx, func(runCtx context.Context) any {
+	err := i.run(ctx, func(runCtx context.Context) any {
 		return map[string]any{
 			"dialect": dialect,
 			"exec": func(query, params goja.Value) (any, error) {
@@ -75,7 +79,7 @@ func (i *Invocation) Execute(ctx context.Context, db Database, dialect string) e
 				return rows, nil
 			},
 		}
-	})
+	}, event)
 	return errors.Join(err, failure)
 }
 

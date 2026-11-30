@@ -18,10 +18,12 @@ func Formats() []string {
 	return []string{migrationsource.FormatSQL, migrationsource.FormatJS, migrationsource.FormatTS, migrationsource.FormatMJS}
 }
 
+// Program is compiled script code that can be instantiated in a fresh VM.
 type Program struct {
-	code                *goja.Program
-	filename, direction string
-	options             Options
+	code       *goja.Program
+	filename   string
+	entrypoint string
+	options    Options
 }
 
 type Invocation struct {
@@ -35,15 +37,25 @@ type Invocation struct {
 
 // Compile bundles and compiles without evaluating scripts or dependency modules.
 func Compile(filename, source, direction string, options Options, contexts ...*migrationsource.ModuleContext) (*Program, error) {
+	if direction != migrationparser.DirectionUpName && direction != migrationparser.DirectionDownName {
+		return nil, errors.New("invalid script direction")
+	}
+	return compile(filename, source, direction, options, contexts)
+}
+
+func compile(filename, source, entrypoint string, options Options, contexts []*migrationsource.ModuleContext) (*Program, error) {
 	options, err := options.Normalize()
 	if err != nil {
 		return nil, err
 	}
-	if filepath.Base(filename) != filename || strings.ContainsAny(filename, "/\\") {
-		return nil, errors.New("script filename must be a base filename")
+	scriptKind := "script"
+	extension := filepath.Ext(filename)
+	if entrypoint == hookEntrypointName {
+		scriptKind = "hook script"
+		extension = strings.ToLower(extension)
 	}
-	if direction != migrationparser.DirectionUpName && direction != migrationparser.DirectionDownName {
-		return nil, errors.New("invalid script direction")
+	if filepath.Base(filename) != filename || strings.ContainsAny(filename, "/\\") {
+		return nil, fmt.Errorf("%s filename must be a base filename", scriptKind)
 	}
 	if len(contexts) > 1 {
 		return nil, errors.New("expected at most one module context")
@@ -52,10 +64,10 @@ func Compile(filename, source, direction string, options Options, contexts ...*m
 	if len(contexts) == 1 {
 		modules = contexts[0]
 	}
-	switch filepath.Ext(filename) {
+	switch extension {
 	case migrationsource.ExtensionJS, migrationsource.ExtensionMJS, migrationsource.ExtensionTS:
 	default:
-		return nil, errors.New("unsupported script extension")
+		return nil, fmt.Errorf("unsupported %s extension", scriptKind)
 	}
 	bundled, err := bundleModule(filename, source, modules)
 	if err != nil {
@@ -63,22 +75,22 @@ func Compile(filename, source, direction string, options Options, contexts ...*m
 	}
 	ast, err := parser.ParseFile(nil, filename, string(bundled), 0, parser.WithSourceMapLoader(func(string) ([]byte, error) { return nil, errors.New("external source maps disabled") }))
 	if err != nil {
-		return nil, fmt.Errorf("compile script %s: invalid source map", filename)
+		return nil, fmt.Errorf("compile %s %s: invalid source map", scriptKind, filename)
 	}
 	code, err := goja.CompileAST(ast, false)
 	if err != nil {
-		return nil, fmt.Errorf("compile script %s: unsupported JavaScript syntax", filename)
+		return nil, fmt.Errorf("compile %s %s: unsupported JavaScript syntax", scriptKind, filename)
 	}
 	return &Program{
-		code:      code,
-		filename:  filename,
-		direction: direction,
-		options:   options,
+		code:       code,
+		filename:   filename,
+		entrypoint: entrypoint,
+		options:    options,
 	}, nil
 }
 
-// Instantiate evaluates the module without a database, then validates the entrypoint.
-// A plan retains each instance so initialization happens exactly once.
+// Instantiate creates a fresh VM, evaluates the module without a database,
+// and validates its entrypoint.
 func (p *Program) Instantiate(ctx context.Context) (instance *Invocation, err error) {
 	i := &Invocation{
 		vm:          goja.New(),
@@ -107,7 +119,10 @@ func (p *Program) Instantiate(ctx context.Context) (instance *Invocation, err er
 				return
 			}
 			module := exports.ToObject(i.vm)
-			config := module.Get("config")
+			var config goja.Value
+			if p.entrypoint != hookEntrypointName {
+				config = module.Get("config")
+			}
 			if config != nil && !goja.IsUndefined(config) {
 				object, ok := config.(*goja.Object)
 				if !ok || object.ClassName() != "Object" {
@@ -128,7 +143,7 @@ func (p *Program) Instantiate(ctx context.Context) (instance *Invocation, err er
 					}
 				}
 			}
-			entry := module.Get(p.direction)
+			entry := module.Get(p.entrypoint)
 			var ok bool
 			i.fn, ok = goja.AssertFunction(entry)
 			if !ok {
@@ -162,6 +177,10 @@ func (i *Invocation) TransactionEnabled() bool { return i.transaction }
 
 // Run is single-use. Bindings are created with the same deadline as the script.
 func (i *Invocation) Run(ctx context.Context, bindings func(context.Context) any) error {
+	return i.run(ctx, bindings, nil)
+}
+
+func (i *Invocation) run(ctx context.Context, bindings func(context.Context) any, event *HookScriptEvent) error {
 	if i.used {
 		return errors.New("script invocation is single-use")
 	}
@@ -171,7 +190,11 @@ func (i *Invocation) Run(ctx context.Context, bindings func(context.Context) any
 		if bindings != nil {
 			argument = i.vm.ToValue(bindings(runCtx))
 		}
-		result, err := i.fn(goja.Undefined(), argument)
+		args := []goja.Value{argument}
+		if event != nil {
+			args = append(args, buildFrozenHookEvent(i.vm, *event))
+		}
+		result, err := i.fn(goja.Undefined(), args...)
 		if err != nil {
 			return err
 		}
@@ -188,6 +211,10 @@ func (i *Invocation) Run(ctx context.Context, bindings func(context.Context) any
 }
 
 func (i *Invocation) guarded(parent context.Context, fn func(context.Context) error) (err error) {
+	kind := i.program.entrypoint
+	if kind == hookEntrypointName {
+		kind = "hook"
+	}
 	ctx, cancel := context.WithTimeout(parent, i.program.options.Timeout)
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { i.vm.Interrupt(ctx.Err()); close(done) })
@@ -198,15 +225,15 @@ func (i *Invocation) guarded(parent context.Context, fn func(context.Context) er
 		cancel()
 		i.vm.ClearInterrupt()
 		if recover() != nil {
-			err = fmt.Errorf("execute %s script %s: host callback failed", i.program.direction, i.program.filename)
+			err = fmt.Errorf("execute %s script %s: host callback failed", kind, i.program.filename)
 		}
 	}()
 	if ctx.Err() != nil {
-		return fmt.Errorf("execute %s script %s: %w", i.program.direction, i.program.filename, ctx.Err())
+		return fmt.Errorf("execute %s script %s: %w", kind, i.program.filename, ctx.Err())
 	}
 	err = fn(ctx)
 	if ctx.Err() != nil {
-		return fmt.Errorf("execute %s script %s: %w", i.program.direction, i.program.filename, ctx.Err())
+		return fmt.Errorf("execute %s script %s: %w", kind, i.program.filename, ctx.Err())
 	}
 	if err != nil {
 		var exception *goja.Exception
@@ -216,13 +243,13 @@ func (i *Invocation) guarded(parent context.Context, fn func(context.Context) er
 				if pos.Line > 0 {
 					module := moduleDisplayName(pos.Filename)
 					if module != i.program.filename {
-						return fmt.Errorf("execute %s script %s: module %s:%d:%d: script failed", i.program.direction, i.program.filename, module, pos.Line, pos.Column)
+						return fmt.Errorf("execute %s script %s: module %s:%d:%d: script failed", kind, i.program.filename, module, pos.Line, pos.Column)
 					}
-					return fmt.Errorf("execute %s script %s:%d:%d: script failed", i.program.direction, i.program.filename, pos.Line, pos.Column)
+					return fmt.Errorf("execute %s script %s:%d:%d: script failed", kind, i.program.filename, pos.Line, pos.Column)
 				}
 			}
 		}
-		return fmt.Errorf("execute %s script %s: invalid synchronous entrypoint or script failure", i.program.direction, i.program.filename)
+		return fmt.Errorf("execute %s script %s: invalid synchronous entrypoint or script failure", kind, i.program.filename)
 	}
 	return nil
 }
