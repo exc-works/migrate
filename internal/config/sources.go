@@ -22,6 +22,7 @@ type Target struct {
 func (cfg FileConfig) Targets() []Target {
 	if cfg.DataSources == nil {
 		cfg.SSHTunnel = cloneTunnel(cfg.SSHTunnel)
+		cfg.Hooks = cloneHooks(cfg.Hooks)
 		return []Target{{
 			Name:   "default",
 			Config: cfg,
@@ -43,6 +44,7 @@ func (cfg FileConfig) Targets() []Target {
 			effective.SSHTunnel = cfg.SSHTunnel
 		}
 		effective.SSHTunnel = cloneTunnel(effective.SSHTunnel)
+		effective.Hooks = cloneHooks(cfg.Hooks)
 		targets = append(targets, Target{
 			Name:   name,
 			Config: effective,

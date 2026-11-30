@@ -26,11 +26,17 @@ type FileConfig struct {
 	ScriptTimeout     string                      `json:"script_timeout,omitempty" yaml:"script_timeout,omitempty"`
 	ScriptMaxRows     int                         `json:"script_max_rows,omitempty" yaml:"script_max_rows,omitempty"`
 	ScriptMaxBytes    int64                       `json:"script_max_bytes,omitempty" yaml:"script_max_bytes,omitempty"`
+	ErrorHookTimeout  string                      `json:"error_hook_timeout,omitempty" yaml:"error_hook_timeout,omitempty"`
+	Hooks             *HooksConfig                `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 }
 
 func Read(path, workingDir string) (*FileConfig, error) {
 	cfg, resolvedPath, err := readProject(path, workingDir)
 	if err != nil {
+		return nil, err
+	}
+	baseDir := filepath.Dir(resolvedPath)
+	if err := resolveHooksConfig(cfg, baseDir); err != nil {
 		return nil, err
 	}
 	if cfg.DataSources != nil {
@@ -45,7 +51,7 @@ func Read(path, workingDir string) (*FileConfig, error) {
 				return nil, errors.New("data source name must not be empty")
 			}
 			effective := target.Config
-			if err := resolveConnection(&effective, filepath.Dir(resolvedPath)); err != nil {
+			if err := resolveConnection(&effective, baseDir); err != nil {
 				return nil, fmt.Errorf("data source %q: %w", target.Name, err)
 			}
 			cfg.DataSources[target.Name] = DataSourceConfig{
@@ -53,7 +59,7 @@ func Read(path, workingDir string) (*FileConfig, error) {
 				SSHTunnel:      effective.SSHTunnel,
 			}
 		}
-	} else if err := resolveConnection(cfg, filepath.Dir(resolvedPath)); err != nil {
+	} else if err := resolveConnection(cfg, baseDir); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -80,6 +86,9 @@ func readProject(path, workingDir string) (*FileConfig, string, error) {
 	}
 	applyDefaults(&cfg)
 	if _, err := cfg.ScriptOptions(); err != nil {
+		return nil, "", err
+	}
+	if err := validateHooksStructure(&cfg); err != nil {
 		return nil, "", err
 	}
 	return &cfg, resolvedPath, nil

@@ -1,0 +1,334 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
+	t.Setenv("TEST_HOOK_TIMEOUT", "12s")
+	t.Setenv("TEST_ERR_TIMEOUT", "45s")
+	t.Setenv("TEST_HOOK_SCRIPT", "hooks/verify.ts")
+	t.Setenv("TEST_HOOK_ARG", "started")
+
+	input := FileConfig{
+		Dialect:          "postgres",
+		DataSourceName:   "example-dsn",
+		ErrorHookTimeout: "${TEST_ERR_TIMEOUT}",
+		Hooks: &HooksConfig{
+			BeforeUp: []HookConfig{{
+				Name:    "notify",
+				Command: []string{"./scripts/notify.sh", "${TEST_HOOK_ARG}"},
+				Timeout: "${TEST_HOOK_TIMEOUT}",
+			}},
+			BeforeEachUp:       []HookConfig{{Name: "audit-begin", SQL: "hooks/begin.sql"}},
+			AfterEachUp:        []HookConfig{{Name: "verify", Script: "${TEST_HOOK_SCRIPT}"}},
+			AfterEachUpError:   []HookConfig{{SQL: "hooks/step_err.sql"}},
+			AfterUp:            []HookConfig{{SQL: "hooks/after_up.sql"}},
+			AfterUpError:       []HookConfig{{Command: []string{"./scripts/alert.sh"}, WorkingDir: "scripts"}},
+			BeforeDown:         []HookConfig{{SQL: "hooks/before_down.sql"}},
+			BeforeEachDown:     []HookConfig{{SQL: "hooks/before_each_down.sql"}},
+			AfterEachDown:      []HookConfig{{Script: "hooks/after_each_down.mjs"}},
+			AfterEachDownError: []HookConfig{{SQL: "hooks/after_each_down_err.sql"}},
+			AfterDown:          []HookConfig{{Script: "hooks/after_down.js"}},
+			AfterDownError:     []HookConfig{{Command: []string{"./scripts/down_alert.sh"}}},
+		},
+	}
+
+	jsonBytes, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yamlBytes, err := yaml.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "conf")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	jsonPath := writeConfigTestFile(t, sub, "config.json", string(jsonBytes))
+	yamlPath := writeConfigTestFile(t, sub, "config.yml", string(yamlBytes))
+
+	jsonCfg, err := Read(jsonPath, "")
+	if err != nil {
+		t.Fatalf("read json: %v", err)
+	}
+	yamlCfg, err := Read(yamlPath, "")
+	if err != nil {
+		t.Fatalf("read yaml: %v", err)
+	}
+	if !reflect.DeepEqual(jsonCfg, yamlCfg) {
+		t.Fatalf("JSON and YAML hook configs differ: json=%+v yaml=%+v", jsonCfg.Hooks, yamlCfg.Hooks)
+	}
+
+	d, err := yamlCfg.ErrorHookTimeoutDuration()
+	if err != nil || d != 45*time.Second {
+		t.Fatalf("expected error_hook_timeout=45s, got %v err=%v", d, err)
+	}
+
+	beforeUp := yamlCfg.Hooks.BeforeUp[0]
+	if beforeUp.ParsedTimeout != 12*time.Second {
+		t.Fatalf("expected hook timeout 12s, got %v", beforeUp.ParsedTimeout)
+	}
+	if beforeUp.Command[1] != "started" {
+		t.Fatalf("expected expanded command arg, got %q", beforeUp.Command[1])
+	}
+	if beforeUp.ResolvedWorkingDir != sub {
+		t.Fatalf("expected default working dir %q, got %q", sub, beforeUp.ResolvedWorkingDir)
+	}
+
+	afterEach := yamlCfg.Hooks.AfterEachUp[0]
+	if afterEach.Script != "hooks/verify.ts" {
+		t.Fatalf("expected display script path preserved, got %q", afterEach.Script)
+	}
+	if afterEach.ResolvedPath != filepath.Join(sub, "hooks/verify.ts") {
+		t.Fatalf("expected resolved script path %q, got %q", filepath.Join(sub, "hooks/verify.ts"), afterEach.ResolvedPath)
+	}
+
+	afterUpErr := yamlCfg.Hooks.AfterUpError[0]
+	if afterUpErr.ResolvedWorkingDir != filepath.Join(sub, "scripts") {
+		t.Fatalf("expected resolved working_dir %q, got %q", filepath.Join(sub, "scripts"), afterUpErr.ResolvedWorkingDir)
+	}
+}
+
+func TestHooksConfigValidationErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		yaml    string
+		wantSub string
+	}{
+		{
+			name:    "invalid error_hook_timeout",
+			yaml:    "data_source_name: dsn\nerror_hook_timeout: -5s\n",
+			wantSub: "error_hook_timeout",
+		},
+		{
+			name:    "zero error_hook_timeout",
+			yaml:    "data_source_name: dsn\nerror_hook_timeout: 0s\n",
+			wantSub: "error_hook_timeout",
+		},
+		{
+			name: "unknown phase key",
+			yaml: `data_source_name: dsn
+hooks:
+  before_upp:
+    - sql: a.sql
+`,
+			wantSub: "invalid YAML configuration at line 3",
+		},
+		{
+			name: "unknown hook field",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - cmd: ["echo"]
+`,
+			wantSub: "invalid YAML configuration at line 4",
+		},
+		{
+			name: "none of sql script command",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - name: empty
+`,
+			wantSub: "exactly one",
+		},
+		{
+			name: "mutually exclusive sql and script",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - sql: a.sql
+      script: b.ts
+`,
+			wantSub: "exactly one",
+		},
+		{
+			name: "mutually exclusive sql and empty command",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - sql: a.sql
+      command: []
+`,
+			wantSub: "exactly one",
+		},
+		{
+			name: "empty command slice",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - command: []
+`,
+			wantSub: "nonempty executable",
+		},
+		{
+			name: "blank command executable",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - command: ["   "]
+`,
+			wantSub: "nonempty executable",
+		},
+		{
+			name: "working_dir on sql hook",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - sql: a.sql
+      working_dir: sub
+`,
+			wantSub: "working_dir",
+		},
+		{
+			name: "working_dir on script hook",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - script: a.ts
+      working_dir: sub
+`,
+			wantSub: "working_dir",
+		},
+		{
+			name: "invalid hook timeout",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - sql: a.sql
+      timeout: 0s
+`,
+			wantSub: "positive duration",
+		},
+		{
+			name: "unsupported script extension",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - script: a.py
+`,
+			wantSub: "unsupported script extension",
+		},
+		{
+			name: "missing env var in hook",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - sql: "${MISSING_HOOK_ENV_VAR}"
+`,
+			wantSub: "missing environment variable",
+		},
+		{
+			name: "unsupported tilde user path",
+			yaml: `data_source_name: dsn
+hooks:
+  before_up:
+    - sql: "~other/a.sql"
+`,
+			wantSub: "tilde",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := writeConfigTestFile(t, dir, DefaultYAMLFilename, tc.yaml)
+			_, err := Read(path, "")
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantSub)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantSub, err)
+			}
+			if strings.Contains(err.Error(), dir) {
+				t.Fatalf("error leaked local temp dir path: %v", err)
+			}
+		})
+	}
+}
+
+func TestHooksConfigMultiSourceTargetIsolation(t *testing.T) {
+	dir := t.TempDir()
+	content := `
+dialect: postgres
+error_hook_timeout: 20s
+hooks:
+  before_up:
+    - name: notify
+      command: ["./notify.sh", "arg1"]
+data_sources:
+  shard_a:
+    data_source_name: dsn_a
+  shard_b:
+    data_source_name: dsn_b
+`
+	path := writeConfigTestFile(t, dir, DefaultYAMLFilename, content)
+	cfg, err := Read(path, "")
+	if err != nil {
+		t.Fatalf("read multi config: %v", err)
+	}
+	targets := cfg.Targets()
+	if len(targets) != 2 {
+		t.Fatalf("expected 2 targets, got %d", len(targets))
+	}
+
+	// Mutate target 0 hooks and ensure target 1 and parent config remain untouched.
+	targets[0].Config.Hooks.BeforeUp[0].Name = "mutated"
+	targets[0].Config.Hooks.BeforeUp[0].Command[1] = "mutated_arg"
+
+	if targets[1].Config.Hooks.BeforeUp[0].Name != "notify" || targets[1].Config.Hooks.BeforeUp[0].Command[1] != "arg1" {
+		t.Fatalf("target 1 hooks mutated: %+v", targets[1].Config.Hooks.BeforeUp[0])
+	}
+	if cfg.Hooks.BeforeUp[0].Name != "notify" || cfg.Hooks.BeforeUp[0].Command[1] != "arg1" {
+		t.Fatalf("parent config hooks mutated: %+v", cfg.Hooks.BeforeUp[0])
+	}
+}
+
+func TestReadProjectValidatesHookStructureWithoutEnvVars(t *testing.T) {
+	dir := t.TempDir()
+	valid := `data_source_name: "${UNSET_DSN}"
+error_hook_timeout: "${UNSET_TIMEOUT}"
+hooks:
+  before_up:
+    - sql: "${UNSET_SQL}"
+`
+	path := writeConfigTestFile(t, dir, DefaultYAMLFilename, valid)
+	if _, err := ReadProject(path, ""); err != nil {
+		t.Fatalf("ReadProject should allow unresolved env placeholders, got: %v", err)
+	}
+
+	invalid := `data_source_name: "${UNSET_DSN}"
+hooks:
+  before_up:
+    - sql: a.sql
+      script: b.ts
+`
+	writeConfigTestFile(t, dir, DefaultYAMLFilename, invalid)
+	if _, err := ReadProject(path, ""); err == nil {
+		t.Fatal("ReadProject should reject structurally invalid hooks")
+	}
+}
+
+func TestHooksConfigJSONRejectsUnknownKeys(t *testing.T) {
+	dir := t.TempDir()
+	p1 := writeConfigTestFile(t, dir, "bad_phase.json", `{"data_source_name":"dsn","hooks":{"before_upp":[{"sql":"a.sql"}]}}`)
+	if _, err := Read(p1, ""); err == nil {
+		t.Fatal("expected error for unknown JSON hook phase")
+	}
+	p2 := writeConfigTestFile(t, dir, "bad_field.json", `{"data_source_name":"dsn","hooks":{"before_up":[{"cmd":["echo"]}]}}`)
+	if _, err := Read(p2, ""); err == nil {
+		t.Fatal("expected error for unknown JSON hook field")
+	}
+}
