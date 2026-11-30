@@ -50,7 +50,7 @@ const (
 )
 
 // DBExecutor reuses the narrow database execution interface implemented by
-// *sql.Tx, *sql.Conn, *sql.DB, and the per-hook executor.
+// *sql.Tx, *sql.Conn, *sql.DB, and the lazy connection wrapper.
 type DBExecutor = script.Database
 
 // HookEvent carries lifecycle metadata and execution context for a hook call.
@@ -67,8 +67,8 @@ type HookEvent struct {
 	DataSource string
 	// DB executes SQL for the duration of this callback. Step-level normal hooks
 	// share the active transaction or connection. Run-level and error hooks
-	// acquire a dedicated connection on first use. Outstanding rows are closed
-	// when the callback ends.
+	// acquire a dedicated connection on first use. The callback must close
+	// rows returned by QueryContext before it exits, typically with defer rows.Close().
 	DB DBExecutor
 	// Planned is a snapshot of all migrations scheduled for this Up/Down run.
 	Planned []Migration
@@ -439,17 +439,22 @@ func (s *Service) invokeHook(
 	cause error,
 	canceled bool,
 ) (err error) {
-	executor := &hookExecutor{
-		db:     s.cfg.DB,
-		shared: sharedDB,
-		ctx:    ctx,
+	dbExec := sharedDB
+	var lazy *lazyConnExecutor
+	if dbExec == nil {
+		lazy = &lazyConnExecutor{
+			db: s.cfg.DB,
+		}
+		dbExec = lazy
 	}
 	defer func() {
 		if recover() != nil {
 			err = errors.Join(err, fmt.Errorf("%s: hook panicked", formatHookLabel(phase, hook)))
 		}
-		if closeErr := executor.close(err != nil); closeErr != nil {
-			err = errors.Join(err, closeErr)
+		if lazy != nil {
+			if closeErr := lazy.close(err != nil || ctx.Err() != nil); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
 		}
 		if ctxErr := ctx.Err(); err == nil && ctxErr != nil {
 			err = wrapHookError("", phase, hook, ctxErr)
@@ -462,7 +467,7 @@ func (s *Service) invokeHook(
 		Dialect:    s.cfg.Dialect.Name(),
 		SchemaName: s.cfg.SchemaName,
 		DataSource: s.cfg.DataSourceName,
-		DB:         executor,
+		DB:         dbExec,
 		Planned:    cloneMigrations(planned),
 		Applied:    cloneMigrations(applied),
 		Migration:  cloneMigrationPtr(current),
@@ -475,34 +480,22 @@ func (s *Service) invokeHook(
 	return nil
 }
 
-var errHookExecutorClosed = errors.New("hook database executor is closed")
-
-// hookExecutor scopes query rows to one callback. If the step supplies no
-// runner, the first database call acquires a dedicated connection.
-type hookExecutor struct {
+// lazyConnExecutor acquires a dedicated connection on the first database call.
+type lazyConnExecutor struct {
 	mu     sync.Mutex
 	db     *sql.DB
-	shared DBExecutor
-	ctx    context.Context
 	conn   *sql.Conn
-	rows   []*sql.Rows
 	closed bool
 }
 
-func (e *hookExecutor) acquire(ctx context.Context) (DBExecutor, error) {
+func (e *lazyConnExecutor) acquire(ctx context.Context) (*sql.Conn, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
-		return nil, errHookExecutorClosed
-	}
-	if e.shared != nil {
-		return e.shared, nil
+		return nil, errors.New("hook database executor is closed")
 	}
 	if e.conn != nil {
 		return e.conn, nil
-	}
-	if ctx == nil {
-		ctx = e.ctx
 	}
 	conn, err := e.db.Conn(ctx)
 	if err != nil {
@@ -512,35 +505,23 @@ func (e *hookExecutor) acquire(ctx context.Context) (DBExecutor, error) {
 	return conn, nil
 }
 
-func (e *hookExecutor) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	runner, err := e.acquire(ctx)
+func (e *lazyConnExecutor) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	conn, err := e.acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return runner.ExecContext(ctx, query, args...)
+	return conn.ExecContext(ctx, query, args...)
 }
 
-func (e *hookExecutor) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	runner, err := e.acquire(ctx)
+func (e *lazyConnExecutor) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	conn, err := e.acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := runner.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	e.mu.Lock()
-	if e.closed {
-		e.mu.Unlock()
-		_ = rows.Close()
-		return nil, errHookExecutorClosed
-	}
-	e.rows = append(e.rows, rows)
-	e.mu.Unlock()
-	return rows, nil
+	return conn.QueryContext(ctx, query, args...)
 }
 
-func (e *hookExecutor) close(discard bool) error {
+func (e *lazyConnExecutor) close(discard bool) error {
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
@@ -548,24 +529,14 @@ func (e *hookExecutor) close(discard bool) error {
 	}
 	e.closed = true
 	conn := e.conn
-	rows := e.rows
 	e.conn = nil
-	e.rows = nil
 	e.mu.Unlock()
 
-	var err error
-	for _, result := range rows {
-		if closeErr := result.Close(); closeErr != nil {
-			err = errors.Join(err, &hookError{
-				msg:   "close hook query rows failed",
-				cause: closeErr,
-			})
-		}
-	}
 	if conn == nil {
-		return err
+		return nil
 	}
-	if discard || err != nil || e.ctx.Err() != nil {
+	var err error
+	if discard {
 		discardErr := conn.Raw(func(any) error { return driver.ErrBadConn })
 		if discardErr != nil && !errors.Is(discardErr, driver.ErrBadConn) && !errors.Is(discardErr, sql.ErrConnDone) {
 			err = errors.Join(err, errors.New("discard hook connection failed"))

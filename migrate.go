@@ -46,6 +46,7 @@ const (
 type HookPhase = internalmigrate.HookPhase
 
 // DBExecutor is the database execution interface passed to lifecycle hooks.
+// Callers must close rows returned by QueryContext before the hook exits.
 type DBExecutor = internalmigrate.DBExecutor
 
 // HookEvent carries lifecycle metadata and execution context for a hook invocation.

@@ -105,7 +105,7 @@ Up()
    - 每个 Hook 接收一个**按需延迟获取（lazy）的独立连接 `DBExecutor`**：仅当该 Hook 实际调用 `ExecContext` / `QueryContext` 时，才从 `s.cfg.DB.Conn(ctx)` 获取一条独立连接并在该 Hook 期间复用；Hook 返回后立即归还连接池，若执行失败或 panic 则标记 `driver.ErrBadConn` 丢弃。未访问数据库的 Hook（例如本地通知或 `command`）不额外占用数据库连接。
    - 不保证与后续迁移步骤共用同一个数据库会话，用户不应在 `beforeUp` 中设置跨步骤依赖的会话级状态。
 2. **Each 级正常 Hook（`beforeEach*` / `afterEach*`）**
-   - **进程内 Hook**（Go 回调、`sql`、`script`）：通过 `event.DB` 使用当前步骤的 `execContextRunner`（事务迁移为 `*sql.Tx`，非事务脚本为独占 `*sql.Conn`，ClickHouse 为 `s.cfg.DB`），与迁移本体共享事务或会话。
+   - **进程内 Hook**（Go 回调、`sql`、`script`）：通过 `event.DB` 直接接收当前步骤的 `execContextRunner`（事务迁移为 `*sql.Tx`，非事务脚本为独占 `*sql.Conn`，ClickHouse 为 `s.cfg.DB`），与迁移本体共享事务或会话。
    - **进程外 Hook**（CLI `command`）：在步骤 `Commit()` 之前的窗口内同步运行，退出码非 0 会触发步骤事务回滚；但由于操作系统与数据库协议限制，子进程**无法共享 Go 进程内的 `*sql.Tx`**。若子进程自行连接数据库，属于独立会话，无法看到本步未提交变更，修改同表可能引发锁等待或死锁，文档须明确提示。
 3. **Error Hook（`afterEach*Error` / `after*Error`）**
    - 永远在原失败事务完成 `Rollback()`（或非事务脏连接完成 discard）之后运行。
@@ -119,7 +119,7 @@ Up()
      ```
      默认 `errorHookTimeout = 30s`，可通过配置覆盖且必须为正数。当 `s.ctx` 被取消（例如收到 `SIGINT` / `SIGTERM` 或调用方主动取消）时，Error Hook 依然会被触发，且事件中 `Canceled` 标记为 `true`。
 
-`event.DB` 仅在回调期间有效。回调结束时会关闭尚未关闭的查询结果，再释放该回调独占的连接。
+`event.DB` 仅在回调期间有效。Go Hook 成功调用 `QueryContext` 后，须在退出回调前关闭返回的 `*sql.Rows`。用 `defer rows.Close()` 确保发生 panic 时也能释放结果。
 
 ---
 

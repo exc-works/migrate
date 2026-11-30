@@ -700,6 +700,7 @@ func TestErrorHooksDecoupledFromDBConnAndAggregateErrors(t *testing.T) {
 
 func TestHookPanicsAreSanitized(t *testing.T) {
 	db := openHookTestSQLite(t)
+	db.SetMaxOpenConns(1)
 	files := []source.Migration{
 		{
 			Filename: "V1__init.sql",
@@ -711,7 +712,12 @@ func TestHookPanicsAreSanitized(t *testing.T) {
 	svc := newSQLiteHookService(t, context.Background(), db, files, Hooks{
 		BeforeUp: []Hook{{
 			Name: "panicky",
-			Run: func(context.Context, HookEvent) error {
+			Run: func(ctx context.Context, event HookEvent) error {
+				rows, err := event.DB.QueryContext(ctx, "SELECT 1")
+				if err != nil {
+					return err
+				}
+				defer rows.Close()
 				panic(payload)
 			},
 		}},
@@ -720,8 +726,8 @@ func TestHookPanicsAreSanitized(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	err := svc.Up()
-	if err == nil {
-		t.Fatal("expected error on panic")
+	if err == nil || !strings.Contains(err.Error(), "hook panicked") {
+		t.Fatalf("expected a hook panic error, got %v", err)
 	}
 	if strings.Contains(err.Error(), payload) {
 		t.Fatalf("panic payload leaked into error: %v", err)

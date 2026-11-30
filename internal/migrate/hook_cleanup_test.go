@@ -6,7 +6,6 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -142,70 +141,3 @@ func (emptyHistoryRows) Columns() []string {
 }
 func (emptyHistoryRows) Close() error              { return nil }
 func (emptyHistoryRows) Next([]driver.Value) error { return io.EOF }
-
-func TestHookPanicClosesOutstandingQueryRows(t *testing.T) {
-	for _, phase := range []HookPhase{HookBeforeUp, HookBeforeEachUp, HookAfterUpError} {
-		t.Run(string(phase), func(t *testing.T) {
-			db := openHookTestSQLite(t)
-			db.SetMaxOpenConns(1)
-			files := []source.Migration{{
-				Filename: "V1__create.sql",
-				Source:   migrationSQL("CREATE TABLE items (id INTEGER);", "DROP TABLE items;"),
-			}}
-			activeRows := make(chan *sql.Rows, 1)
-			queryAndPanic := Hook{Run: func(_ context.Context, event HookEvent) error {
-				rows, err := event.DB.QueryContext(context.Background(), "SELECT 1")
-				if err != nil {
-					return err
-				}
-				activeRows <- rows
-				panic("private panic detail")
-			}}
-			var hooks Hooks
-			switch phase {
-			case HookBeforeUp:
-				hooks.BeforeUp = []Hook{queryAndPanic}
-			case HookBeforeEachUp:
-				files[0].Filename = "V1__create.js"
-				files[0].Source = "export const config = { transaction: false }; export function up() {}"
-				hooks.BeforeEachUp = []Hook{queryAndPanic}
-			case HookAfterUpError:
-				hooks.BeforeEachUp = []Hook{{Run: func(context.Context, HookEvent) error {
-					return errors.New("step failed")
-				}}}
-				hooks.AfterUpError = []Hook{queryAndPanic}
-			}
-			svc := newSQLiteHookService(t, context.Background(), db, files, hooks, false, nil)
-			if err := svc.Create(); err != nil {
-				t.Fatal(err)
-			}
-			done := make(chan error, 1)
-			go func() { done <- svc.Up() }()
-
-			var rows *sql.Rows
-			select {
-			case rows = <-activeRows:
-			case <-time.After(5 * time.Second):
-				select {
-				case err := <-done:
-					t.Fatalf("up returned before the hook queried: %v", err)
-				default:
-				}
-				t.Fatal("hook did not query")
-			}
-			select {
-			case err := <-done:
-				if err == nil || !strings.Contains(err.Error(), "hook panicked") ||
-					strings.Contains(err.Error(), "private panic detail") {
-					t.Fatalf("expected sanitized hook panic, got %v", err)
-				}
-				if rows.Next() {
-					t.Error("hook query rows are still open")
-				}
-			case <-time.After(5 * time.Second):
-				_ = rows.Close()
-				t.Fatal("up did not return with outstanding query rows")
-			}
-		})
-	}
-}
