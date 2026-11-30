@@ -27,6 +27,8 @@ import (
 const (
 	defaultCommandWaitDelay = 2 * time.Second
 	maxHookLogLineBytes     = 4096
+	pemBlockBegin           = "-----BEGIN "
+	privateKeyHeaderSuffix  = "PRIVATE KEY-----"
 )
 
 func buildCLIHooks(cfg *config.HooksConfig, dialectName string, scriptOpts script.Options, log logger.Logger, knownSecrets []string) migrate.Hooks {
@@ -356,8 +358,8 @@ var (
 	kvCredentialPattern   = regexp.MustCompile(`(?i)(\b(?:password|passwd|pwd|secret|token|passphrase|api[_-]?key|access[_-]?key|auth[_-]?token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;'"&]+)`)
 	bearerTokenPattern    = regexp.MustCompile(`(?i)(\b(?:authorization\s*:\s*)?bearer\s+)([^\s,;'"&]+)`)
 	secretEnvKeyPattern   = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|token|passphrase|private[_-]?key|api[_-]?key|access[_-]?key|dsn)`)
-	privateKeyBeginRegexp = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*` + `PRIVATE KEY-----`)
-	privateKeyEndRegexp   = regexp.MustCompile(`-----END [A-Z0-9 ]*` + `PRIVATE KEY-----`)
+	privateKeyBeginRegexp = regexp.MustCompile(pemBlockBegin + `[A-Z0-9 ]*` + privateKeyHeaderSuffix)
+	privateKeyEndRegexp   = regexp.MustCompile(`-----END [A-Z0-9 ]*` + privateKeyHeaderSuffix)
 )
 
 // hookOutputRedactor removes known secret values and credential patterns from command output.
@@ -451,11 +453,15 @@ func collectHookRedactionSecrets(c *config.FileConfig) []string {
 // hookLogWriter buffers one command output stream by line and redacts it before logging.
 // It limits the bytes buffered per line and tracks private key blocks across lines.
 type hookLogWriter struct {
-	mu           sync.Mutex
-	buf          bytes.Buffer
-	redactor     *hookOutputRedactor
-	inPrivateKey bool
-	logFn        func(string)
+	mu                  sync.Mutex
+	buf                 bytes.Buffer
+	redactor            *hookOutputRedactor
+	inPrivateKey        bool
+	oversizedLine       bool
+	markerTail          []byte
+	sawPEMBegin         bool
+	sawPrivateKeySuffix bool
+	logFn               func(string)
 }
 
 func (w *hookLogWriter) Write(p []byte) (int, error) {
@@ -476,17 +482,49 @@ func (w *hookLogWriter) Write(p []byte) (int, error) {
 }
 
 func (w *hookLogWriter) writeChunkLocked(chunk []byte) {
-	remaining := maxHookLogLineBytes - w.buf.Len()
-	if remaining <= 0 {
+	if w.oversizedLine {
+		w.inspectOversizedLine(chunk)
 		return
 	}
-	if len(chunk) > remaining {
-		chunk = chunk[:remaining]
+	if len(chunk) <= maxHookLogLineBytes-w.buf.Len() {
+		_, _ = w.buf.Write(chunk)
+		return
 	}
-	_, _ = w.buf.Write(chunk)
+	w.oversizedLine = true
+	w.inspectOversizedLine(w.buf.Bytes())
+	w.inspectOversizedLine(chunk)
+	w.buf.Reset()
+}
+
+func (w *hookLogWriter) inspectOversizedLine(chunk []byte) {
+	if w.sawPEMBegin && w.sawPrivateKeySuffix {
+		return
+	}
+	// Keep only enough bytes to recognize markers split across Write calls.
+	const tailSize = max(len(pemBlockBegin), len(privateKeyHeaderSuffix)) - 1
+	boundary := append(w.markerTail, chunk[:min(len(chunk), tailSize)]...)
+	w.sawPEMBegin = w.sawPEMBegin || bytes.Contains(boundary, []byte(pemBlockBegin)) || bytes.Contains(chunk, []byte(pemBlockBegin))
+	w.sawPrivateKeySuffix = w.sawPrivateKeySuffix || bytes.Contains(boundary, []byte(privateKeyHeaderSuffix)) || bytes.Contains(chunk, []byte(privateKeyHeaderSuffix))
+	tail := chunk
+	if len(chunk) < tailSize {
+		tail = boundary
+	}
+	w.markerTail = append(w.markerTail[:0], tail[max(len(tail)-tailSize, 0):]...)
 }
 
 func (w *hookLogWriter) emitLocked() {
+	if w.oversizedLine {
+		// A retained prefix could contain part of a secret or hide a key block.
+		w.inPrivateKey = w.inPrivateKey || (w.sawPEMBegin && w.sawPrivateKeySuffix)
+		w.oversizedLine = false
+		w.markerTail = w.markerTail[:0]
+		w.sawPEMBegin = false
+		w.sawPrivateKeySuffix = false
+		if w.logFn != nil && !w.inPrivateKey {
+			w.logFn("[REDACTED oversized command output]")
+		}
+		return
+	}
 	line := strings.TrimRight(w.buf.String(), "\r")
 	w.buf.Reset()
 	if line == "" || w.logFn == nil {
@@ -511,7 +549,7 @@ func (w *hookLogWriter) emitLocked() {
 func (w *hookLogWriter) Flush() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.buf.Len() > 0 {
+	if w.oversizedLine || w.buf.Len() > 0 {
 		w.emitLocked()
 	}
 }

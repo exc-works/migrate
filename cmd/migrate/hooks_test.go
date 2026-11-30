@@ -297,6 +297,40 @@ func TestHookLogWriterRedactsSensitiveOutput(t *testing.T) {
 	}
 }
 
+func TestHookLogWriterSuppressesOversizedSensitiveOutput(t *testing.T) {
+	const credential = "synthetic-opaque-token-123456"
+	const payload = "synthetic key-block line"
+	var lines []string
+	writer := &hookLogWriter{
+		redactor: newHookOutputRedactor([]string{credential}),
+		logFn: func(line string) {
+			lines = append(lines, line)
+		},
+	}
+	for _, chunk := range []string{
+		strings.Repeat("x", maxHookLogLineBytes-16) + credential + "\n",
+		"safe output before key block\n",
+		strings.Repeat("x", maxHookLogLineBytes+1) + "----",
+		"-BEGIN " + "PRIVATE KEY-----\n" + payload + "\n",
+		"-----END " + "PRIVATE KEY-----\n",
+		"safe output after key block",
+	} {
+		if _, err := writer.Write([]byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writer.Flush()
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "synthetic-opaque") || strings.Contains(joined, payload) {
+		t.Fatal("oversized output exposed a credential prefix or key-block content")
+	}
+	for _, want := range []string{"[REDACTED oversized command output]", "safe output before key block", "safe output after key block"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in log output", want)
+		}
+	}
+}
+
 func TestCLIHooksDryRunRedactsAbsoluteHookPaths(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "abs.db")
