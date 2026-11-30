@@ -27,47 +27,10 @@ const (
 	DefaultJSONFilename            = "migration_config" + ExtensionJSON
 )
 
-type fileConfigFields FileConfig
-
 // fileConfigDocument holds the timeout text while decoding YAML or JSON.
 type fileConfigDocument struct {
-	fileConfigFields `yaml:",inline"`
-	ErrorHookTimeout *string `json:"error_hook_timeout" yaml:"error_hook_timeout"`
-}
-
-func (doc fileConfigDocument) decode(cfg *FileConfig) error {
-	decoded := FileConfig(doc.fileConfigFields)
-	if doc.ErrorHookTimeout != nil {
-		decoded.ErrorHookTimeout = 0
-		decoded.errorHookTimeoutExpression = ""
-		if raw := strings.TrimSpace(*doc.ErrorHookTimeout); envPattern.MatchString(raw) {
-			decoded.errorHookTimeoutExpression = raw
-		} else if raw != "" {
-			duration, err := parseErrorHookTimeout(raw)
-			if err != nil {
-				return err
-			}
-			decoded.ErrorHookTimeout = duration
-		}
-	}
-	*cfg = decoded
-	return nil
-}
-
-func (cfg *FileConfig) UnmarshalJSON(data []byte) error {
-	doc := fileConfigDocument{fileConfigFields: fileConfigFields(*cfg)}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return err
-	}
-	return doc.decode(cfg)
-}
-
-func (cfg *FileConfig) UnmarshalYAML(node *yaml.Node) error {
-	doc := fileConfigDocument{fileConfigFields: fileConfigFields(*cfg)}
-	if err := node.Decode(&doc); err != nil {
-		return err
-	}
-	return doc.decode(cfg)
+	FileConfig           `yaml:",inline"`
+	ErrorHookTimeoutText string `json:"error_hook_timeout" yaml:"error_hook_timeout"`
 }
 
 func readConfigFile(path, workingDir string) ([]byte, string, error) {
@@ -96,12 +59,12 @@ func readConfigFile(path, workingDir string) ([]byte, string, error) {
 	}
 }
 
-func decodeConfig(path string, content []byte, cfg *FileConfig) error {
+func decodeConfig(path string, content []byte, destination any) error {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ExtensionYML, ExtensionYAML:
-		return decodeYAML(content, cfg)
+		return decodeYAML(content, destination)
 	default:
-		if err := json.Unmarshal(content, cfg); err != nil {
+		if err := json.Unmarshal(content, destination); err != nil {
 			return formatJSONConfigError(path, content, err)
 		}
 		return nil
@@ -113,17 +76,13 @@ func decodeConfig(path string, content []byte, cfg *FileConfig) error {
 var yamlErrorLine = regexp.MustCompile(`line ([0-9]+)(?:[: ,]|$)`)
 
 func invalidYAML(err error) error {
-	var hookErr hookDecodeError
-	if errors.As(err, &hookErr) {
-		return hookErr
-	}
 	if match := yamlErrorLine.FindStringSubmatch(err.Error()); len(match) == 2 {
 		return fmt.Errorf("invalid YAML configuration at line %s", match[1])
 	}
 	return errors.New("invalid YAML configuration")
 }
 
-func decodeYAML(content []byte, cfg *FileConfig) error {
+func decodeYAML(content []byte, destination any) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
 	var document yaml.Node
 	if err := decoder.Decode(&document); err != nil {
@@ -132,7 +91,7 @@ func decodeYAML(content []byte, cfg *FileConfig) error {
 	if document.Kind != yaml.DocumentNode || len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
 		return errors.New("YAML configuration must be a mapping")
 	}
-	if err := document.Decode(cfg); err != nil {
+	if err := document.Decode(destination); err != nil {
 		return invalidYAML(err)
 	}
 	var extra yaml.Node

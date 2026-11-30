@@ -34,13 +34,10 @@ type FileConfig struct {
 	ErrorHookTimeout time.Duration `json:"-" yaml:"-"`
 	// Hooks configures the ordered lifecycle hooks for each migration target.
 	Hooks *HooksConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
-
-	// errorHookTimeoutExpression is kept until Read resolves environment variables.
-	errorHookTimeoutExpression string
 }
 
 func Read(path, workingDir string) (*FileConfig, error) {
-	cfg, resolvedPath, err := readProject(path, workingDir)
+	cfg, resolvedPath, err := readProject(path, workingDir, true)
 	if err != nil {
 		return nil, err
 	}
@@ -74,22 +71,23 @@ func Read(path, workingDir string) (*FileConfig, error) {
 	return cfg, nil
 }
 
-// ReadProject reads migration-generation settings without resolving connection
-// credentials. Database commands use Read for full connection validation.
+// ReadProject reads migration-generation settings without expanding environment
+// variables for connections or hooks. Database commands use Read.
 func ReadProject(path, workingDir string) (*FileConfig, error) {
-	cfg, _, err := readProject(path, workingDir)
+	cfg, _, err := readProject(path, workingDir, false)
 	return cfg, err
 }
 
-func readProject(path, workingDir string) (*FileConfig, string, error) {
+func readProject(path, workingDir string, expandHookTimeoutEnv bool) (*FileConfig, string, error) {
 	content, resolvedPath, err := readConfigFile(path, workingDir)
 	if err != nil {
 		return nil, "", err
 	}
-	var cfg FileConfig
-	if err := decodeConfig(resolvedPath, content, &cfg); err != nil {
+	var document fileConfigDocument
+	if err := decodeConfig(resolvedPath, content, &document); err != nil {
 		return nil, "", err
 	}
+	cfg := document.FileConfig
 	if workingDir != "" {
 		cfg.WorkingDirectory = workingDir
 	}
@@ -98,6 +96,10 @@ func readProject(path, workingDir string) (*FileConfig, string, error) {
 		return nil, "", err
 	}
 	if err := validateHooksStructure(&cfg); err != nil {
+		return nil, "", err
+	}
+	cfg.ErrorHookTimeout, err = parseErrorHookTimeout(document.ErrorHookTimeoutText, expandHookTimeoutEnv)
+	if err != nil {
 		return nil, "", err
 	}
 	return &cfg, resolvedPath, nil
@@ -133,10 +135,6 @@ func resolveTunnelConfig(o *tunnel.Options, base string) error {
 }
 
 func formatJSONConfigError(path string, content []byte, err error) error {
-	var hookErr hookDecodeError
-	if errors.As(err, &hookErr) {
-		return hookErr
-	}
 	var syntaxErr *json.SyntaxError
 	if !errors.As(err, &syntaxErr) {
 		return fmt.Errorf("invalid JSON in config file %q: %w", path, err)

@@ -1,8 +1,6 @@
 package config
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +9,6 @@ import (
 	"time"
 
 	"github.com/exc-works/migrate/internal/source"
-	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -82,172 +79,6 @@ type HooksConfig struct {
 	AfterEachDownError []HookConfig `json:"after_each_down_error,omitempty" yaml:"after_each_down_error,omitempty"`
 	AfterDown          []HookConfig `json:"after_down,omitempty" yaml:"after_down,omitempty"`
 	AfterDownError     []HookConfig `json:"after_down_error,omitempty" yaml:"after_down_error,omitempty"`
-}
-
-type hookDecodeError string
-
-func (e hookDecodeError) Error() string {
-	return string(e)
-}
-
-func validateJSONObjectKeys(data []byte, allowed map[string]struct{}, errMsg string) (bool, error) {
-	trimmed := bytes.TrimSpace(data)
-	if bytes.Equal(trimmed, []byte("null")) {
-		return true, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	tok, err := dec.Token()
-	if err != nil {
-		return false, hookDecodeError(errMsg)
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok || delim != '{' {
-		return false, hookDecodeError(errMsg)
-	}
-	seen := make(map[string]struct{})
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return false, hookDecodeError(errMsg)
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return false, hookDecodeError(errMsg)
-		}
-		if _, ok := allowed[key]; !ok {
-			return false, hookDecodeError(errMsg + ": unknown key")
-		}
-		if _, dup := seen[key]; dup {
-			return false, hookDecodeError(errMsg + ": duplicate key")
-		}
-		seen[key] = struct{}{}
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return false, hookDecodeError(errMsg)
-		}
-	}
-	if _, err := dec.Token(); err != nil {
-		return false, hookDecodeError(errMsg)
-	}
-	return false, nil
-}
-
-type hookConfigAlias HookConfig
-
-var validHookConfigKeys = map[string]struct{}{
-	"name":        {},
-	"sql":         {},
-	"script":      {},
-	"command":     {},
-	"timeout":     {},
-	"working_dir": {},
-}
-
-func (h *HookConfig) UnmarshalJSON(data []byte) error {
-	isNull, err := validateJSONObjectKeys(data, validHookConfigKeys, "invalid hook configuration")
-	if err != nil {
-		return err
-	}
-	if isNull {
-		*h = HookConfig{}
-		return nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	var alias hookConfigAlias
-	if err := dec.Decode(&alias); err != nil {
-		return hookDecodeError("invalid hook configuration")
-	}
-	*h = HookConfig(alias)
-	return nil
-}
-
-func (h *HookConfig) UnmarshalYAML(value *yaml.Node) error {
-	if err := validateMappingKeys(value, validHookConfigKeys, "invalid hook configuration"); err != nil {
-		return err
-	}
-	var alias hookConfigAlias
-	if err := value.Decode(&alias); err != nil {
-		return invalidYAML(err)
-	}
-	*h = HookConfig(alias)
-	return nil
-}
-
-type hooksConfigAlias HooksConfig
-
-var validHooksConfigKeys = map[string]struct{}{
-	"before_up":             {},
-	"before_each_up":        {},
-	"after_each_up":         {},
-	"after_each_up_error":   {},
-	"after_up":              {},
-	"after_up_error":        {},
-	"before_down":           {},
-	"before_each_down":      {},
-	"after_each_down":       {},
-	"after_each_down_error": {},
-	"after_down":            {},
-	"after_down_error":      {},
-}
-
-func (h *HooksConfig) UnmarshalJSON(data []byte) error {
-	isNull, err := validateJSONObjectKeys(data, validHooksConfigKeys, "invalid hooks configuration")
-	if err != nil {
-		return err
-	}
-	if isNull {
-		*h = HooksConfig{}
-		return nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	var alias hooksConfigAlias
-	if err := dec.Decode(&alias); err != nil {
-		var nested hookDecodeError
-		if errors.As(err, &nested) {
-			return nested
-		}
-		return hookDecodeError("invalid hooks configuration")
-	}
-	*h = HooksConfig(alias)
-	return nil
-}
-
-func (h *HooksConfig) UnmarshalYAML(value *yaml.Node) error {
-	if err := validateMappingKeys(value, validHooksConfigKeys, "invalid hooks configuration"); err != nil {
-		return err
-	}
-	var alias hooksConfigAlias
-	if err := value.Decode(&alias); err != nil {
-		return invalidYAML(err)
-	}
-	*h = HooksConfig(alias)
-	return nil
-}
-
-func validateMappingKeys(node *yaml.Node, allowed map[string]struct{}, errMsg string) error {
-	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
-		return nil
-	}
-	if node.Kind != yaml.MappingNode {
-		return errors.New(errMsg)
-	}
-	seen := make(map[string]struct{}, len(node.Content)/2)
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		keyNode := node.Content[i]
-		if keyNode.Kind != yaml.ScalarNode {
-			return errors.New(errMsg)
-		}
-		if _, ok := allowed[keyNode.Value]; !ok {
-			return fmt.Errorf("%s: unknown key at line %d", errMsg, keyNode.Line)
-		}
-		if _, dup := seen[keyNode.Value]; dup {
-			return fmt.Errorf("%s: duplicate key at line %d", errMsg, keyNode.Line)
-		}
-		seen[keyNode.Value] = struct{}{}
-	}
-	return nil
 }
 
 // hookPhaseSlot pairs a config key with its hook list for validation and resolution.
@@ -340,10 +171,23 @@ func cloneHooks(hooks *HooksConfig) *HooksConfig {
 	}
 }
 
-func parseErrorHookTimeout(raw string) (time.Duration, error) {
-	duration, err := time.ParseDuration(strings.TrimSpace(raw))
+func parseErrorHookTimeout(raw string, expandEnv bool) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	if expandEnv {
+		expanded, err := ReplaceEnvVar(raw)
+		if err != nil {
+			return 0, errors.New("missing environment variable in error_hook_timeout configuration")
+		}
+		raw = strings.TrimSpace(expanded)
+	} else if envPattern.MatchString(raw) {
+		return 0, nil
+	}
+	duration, err := time.ParseDuration(raw)
 	if err != nil || duration <= 0 {
-		return 0, hookDecodeError("error_hook_timeout must be a positive duration")
+		return 0, errors.New("error_hook_timeout must be a positive duration")
 	}
 	return duration, nil
 }
@@ -399,18 +243,6 @@ func validateHookItemStructure(phase string, idx int, item HookConfig) error {
 }
 
 func resolveHooksConfig(cfg *FileConfig, base string) error {
-	if cfg.errorHookTimeoutExpression != "" {
-		expanded, err := ReplaceEnvVar(cfg.errorHookTimeoutExpression)
-		if err != nil {
-			return errors.New("missing environment variable in error_hook_timeout configuration")
-		}
-		duration, err := parseErrorHookTimeout(expanded)
-		if err != nil {
-			return err
-		}
-		cfg.ErrorHookTimeout = duration
-		cfg.errorHookTimeoutExpression = ""
-	}
 	if cfg.Hooks == nil {
 		return nil
 	}
