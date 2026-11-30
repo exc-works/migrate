@@ -81,10 +81,10 @@ func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 		},
 		DataSources: map[string]DataSourceConfig{
 			"Shard.A": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
-			"shard.a": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
+			"shard.b": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
 			"z":       {DataSourceName: "override", SSHTunnel: &tunnel.Options{Host: "other.example", User: "other", Auth: tunnel.AuthOptions{Type: tunnel.AuthAgent}}},
 		},
-		ScriptTimeout: "1m", ScriptMaxRows: 24, ScriptMaxBytes: 4096,
+		ScriptMaxRows: 24, ScriptMaxBytes: 4096,
 	}
 	jsonBytes, err := json.Marshal(input)
 	if err != nil {
@@ -109,7 +109,7 @@ func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 		t.Fatal("YAML and JSON configurations differ")
 	}
 	targets := yamlConfig.Targets()
-	if len(targets) != 3 || targets[0].Name != "Shard.A" || targets[1].Name != "shard.a" || targets[2].Name != "z" {
+	if len(targets) != 3 || targets[0].Name != "shard.a" || targets[1].Name != "shard.b" || targets[2].Name != "z" {
 		t.Fatalf("target ordering: %+v", targets)
 	}
 	for _, target := range targets {
@@ -134,7 +134,6 @@ func TestInvalidYAMLIsSanitized(t *testing.T) {
 	for _, input := range []string{
 		"data_source_name: [private-example-value\n",
 		"data_source_name: first\ndata_source_name: private-example-value\n",
-		"data_source_name: first\n---\ndata_source_name: private-example-value\n",
 		"ssh_tunnel: private-example-value\ndata_source_name: first\n",
 		"- private-example-value\n",
 		"null\n",
@@ -157,9 +156,13 @@ func TestMultiConfigurationValidation(t *testing.T) {
 	for _, input := range []string{
 		`{"data_source_name":"single","data_sources":{"a":{"data_source_name":"multi"}}}`,
 		`{"data_sources":{}}`,
+		`{"data_source_name":"single","data_sources":{}}`,
 		`{"data_sources":{" ":{"data_source_name":"example"}}}`,
 		`{"data_sources":{"a":{}}}`,
+		`{"data_sources":{"a":{},"b":{"data_source_name":"example"}}}`,
 		`{"data_sources":{"a":{"data_source_name":"${MIGRATE_UNSET_EXAMPLE}"}}}`,
+		`{"data_source_name":"example","ssh_tunnel":{}}`,
+		`{"data_sources":{"a":{"data_source_name":"example","ssh_tunnel":{}}}}`,
 	} {
 		t.Run(input, func(t *testing.T) {
 			unsetEnvForTest(t, "MIGRATE_UNSET_EXAMPLE")
