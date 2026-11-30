@@ -69,8 +69,10 @@ func buildCLIHook(phase migrate.HookPhase, item config.HookConfig, dialectName s
 		return buildSQLHook(item)
 	case config.HookKindScript:
 		return buildScriptHook(item, dialectName, scriptOpts)
-	default:
+	case config.HookKindCommand:
 		return buildCommandHook(phase, item, log, redactor)
+	default:
+		panic("unsupported CLI hook execution kind")
 	}
 }
 
@@ -357,6 +359,7 @@ var (
 	privateKeyEndRegexp   = regexp.MustCompile(`-----END [A-Z0-9 ]*` + `PRIVATE KEY-----`)
 )
 
+// hookOutputRedactor removes known secret values and credential patterns from command output.
 type hookOutputRedactor struct {
 	literals []string
 }
@@ -444,6 +447,8 @@ func collectHookRedactionSecrets(c *config.FileConfig) []string {
 	return secrets
 }
 
+// hookLogWriter buffers one command output stream by line and redacts it before logging.
+// It limits the bytes buffered per line and tracks private key blocks across lines.
 type hookLogWriter struct {
 	mu           sync.Mutex
 	buf          bytes.Buffer

@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/exc-works/migrate/internal/config"
+	"github.com/exc-works/migrate/internal/migrate"
+	"github.com/exc-works/migrate/internal/script"
 	_ "modernc.org/sqlite"
 )
 
@@ -28,6 +31,15 @@ func runCLICommand(ctx context.Context, args ...string) (string, string, error) 
 	cmd.SetArgs(args)
 	err := cmd.ExecuteContext(ctx)
 	return stdout.String(), stderr.String(), err
+}
+
+func TestBuildCLIHookPanicsWhenNoKindIsSet(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("buildCLIHook did not panic for a hook without an execution kind")
+		}
+	}()
+	buildCLIHook(migrate.HookBeforeUp, config.HookConfig{}, "", script.Options{}, nil, nil)
 }
 
 func TestCLIHooksSQLScriptAndDryRun(t *testing.T) {
@@ -245,6 +257,7 @@ func TestHookLogWriterRedactsSensitiveOutput(t *testing.T) {
 
 	pemHeader := "-----BEGIN " + "PRIVATE KEY-----"
 	pemFooter := "-----END " + "PRIVATE KEY-----"
+	const syntheticPayload = "synthetic test payload, deliberately invalid as PEM data"
 	input := strings.Join([]string{
 		"normal status line",
 		"connecting with example-dsn-value-991",
@@ -253,7 +266,7 @@ func TestHookLogWriterRedactsSensitiveOutput(t *testing.T) {
 		"kv " + "pass" + "word=\"quoted val\" and " + "tok" + "en=abc987",
 		"Authorization: Bearer bearerVal999",
 		pemHeader,
-		"MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgw",
+		syntheticPayload,
 		pemFooter,
 		"after key line",
 	}, "\n") + "\n"
@@ -271,7 +284,7 @@ func TestHookLogWriterRedactsSensitiveOutput(t *testing.T) {
 		"quoted val",
 		"abc987",
 		"bearerVal999",
-		"MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgw",
+		syntheticPayload,
 	} {
 		if strings.Contains(joined, leaked) {
 			t.Fatalf("redactor leaked %q in output: %q", leaked, joined)
