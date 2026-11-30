@@ -331,8 +331,8 @@ func (s *Service) writeDryRunPhase(phase HookPhase) error {
 }
 
 func formatDryRunHookLine(phase HookPhase, hook Hook) string {
-	name := sanitizeHookText(hook.Name)
-	desc := sanitizeHookText(hook.Description)
+	name := SanitizeHookText(hook.Name)
+	desc := SanitizeHookText(hook.Description)
 	switch {
 	case name != "" && desc != "":
 		return fmt.Sprintf("-- hook %s: %s (%s) (not executed)", phase, name, desc)
@@ -346,7 +346,7 @@ func formatDryRunHookLine(phase HookPhase, hook Hook) string {
 }
 
 func formatHookLabel(phase HookPhase, hook Hook) string {
-	name := sanitizeHookText(hook.Name)
+	name := SanitizeHookText(hook.Name)
 	if name == "" {
 		return fmt.Sprintf("hook %s", phase)
 	}
@@ -357,7 +357,8 @@ func formatHookLabel(phase HookPhase, hook Hook) string {
 // on non-Windows hosts. Suppress the field to cover paths containing spaces.
 var absoluteHookPath = regexp.MustCompile(`(^|[^\pL\pN_./\\-])([/\\]|[A-Za-z]:[/\\])`)
 
-func sanitizeHookText(raw string) string {
+// SanitizeHookText normalizes line breaks and hides metadata containing absolute paths.
+func SanitizeHookText(raw string) string {
 	cleaned := strings.NewReplacer("\r", " ", "\n", " ").Replace(raw)
 	if absoluteHookPath.MatchString(cleaned) {
 		return "[redacted]"

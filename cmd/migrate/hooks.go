@@ -64,6 +64,7 @@ func buildCLIHooks(cfg *config.HooksConfig, dialectName string, scriptOpts scrip
 }
 
 func buildCLIHook(phase migrate.HookPhase, item config.HookConfig, dialectName string, scriptOpts script.Options, log logger.Logger, redactor *hookOutputRedactor) migrate.Hook {
+	item.Name = redactor.sanitizeLine(migrate.SanitizeHookText(item.Name))
 	switch item.Kind() {
 	case config.HookKindSQL:
 		return buildSQLHook(item)
