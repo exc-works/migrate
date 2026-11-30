@@ -19,8 +19,8 @@ var configValidator = validator.New(validator.WithRequiredStructEnabled())
 
 // FileConfig is the YAML or JSON configuration for a migration project.
 type FileConfig struct {
-	DataSources       map[string]DataSourceConfig `json:"data_sources,omitempty" yaml:"data_sources,omitempty" validate:"omitnil,min=1"`
-	SSHTunnel         *tunnel.Options             `json:"ssh_tunnel,omitempty" yaml:"ssh_tunnel,omitempty"`
+	DataSources       map[string]DataSourceConfig `json:"data_sources,omitempty" yaml:"data_sources,omitempty" mapstructure:"-" validate:"omitnil,min=1"`
+	SSHTunnel         *tunnel.Options             `json:"ssh_tunnel,omitempty" yaml:"ssh_tunnel,omitempty" mapstructure:"-"`
 	SchemaName        string                      `json:"schema_name" yaml:"schema_name" default:"migration_schema"`
 	Dialect           string                      `json:"dialect" yaml:"dialect" default:"postgres"`
 	DataSourceName    string                      `json:"data_source_name,omitempty" yaml:"data_source_name,omitempty"`
@@ -86,12 +86,9 @@ func readProject(path, workingDir string, expandEnv bool) (*FileConfig, string, 
 	if err != nil {
 		return nil, "", err
 	}
-	var cfg FileConfig
+	cfg := FileConfig{WorkingDirectory: workingDir}
 	if err := decodeConfig(resolvedPath, content, &cfg, expandEnv); err != nil {
 		return nil, "", err
-	}
-	if workingDir != "" {
-		cfg.WorkingDirectory = workingDir
 	}
 	if err := godefault.Struct(&cfg); err != nil {
 		return nil, "", fmt.Errorf("apply configuration defaults: %w", err)

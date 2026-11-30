@@ -17,6 +17,18 @@ type Target struct {
 	Config FileConfig
 }
 
+func usesSharedTunnel(sources map[string]DataSourceConfig) bool {
+	if len(sources) == 0 {
+		return true
+	}
+	for _, source := range sources {
+		if source.SSHTunnel == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Targets expands shared options into independent, sorted configurations.
 // Read resolves the effective connection settings before returning a config.
 func (cfg FileConfig) Targets() []Target {

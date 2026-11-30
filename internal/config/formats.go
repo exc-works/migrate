@@ -68,23 +68,18 @@ func decodeConfig(path string, content []byte, cfg *FileConfig, expandEnv bool) 
 		}
 		return invalidYAML(err)
 	}
-	decodeHook := mapstructure.ComposeDecodeHookFunc(
-		environmentDecodeHook(expandEnv),
-		durationDecodeHook(expandEnv),
-	)
-	decodeOptions := func(options *mapstructure.DecoderConfig) {
-		options.TagName = "mapstructure," + format
-		options.WeaklyTypedInput = false
-		options.ZeroFields = true
-		options.DecodeHook = decodeHook
+	if cfg.WorkingDirectory != "" {
+		reader.Set("working_directory", resolvedConfigValue(cfg.WorkingDirectory))
 	}
-	err := reader.Unmarshal(cfg, decodeOptions)
-	// Decode connection maps as units so empty maps reach connection validation.
+	options := configDecodeOptions(format, expandEnv)
+	err := reader.Unmarshal(cfg, options)
+	// Read connection maps by key to retain empty entries for validation.
 	if err == nil {
-		err = reader.UnmarshalKey("data_sources", &cfg.DataSources, decodeOptions)
+		err = reader.UnmarshalKey("data_sources", &cfg.DataSources, options)
 	}
 	if err == nil {
-		err = reader.UnmarshalKey("ssh_tunnel", &cfg.SSHTunnel, decodeOptions)
+		sshOptions := configDecodeOptions(format, expandEnv && usesSharedTunnel(cfg.DataSources))
+		err = reader.UnmarshalKey("ssh_tunnel", &cfg.SSHTunnel, sshOptions)
 	}
 	if err == nil {
 		return nil
@@ -109,6 +104,19 @@ func decodeConfig(path string, content []byte, cfg *FileConfig, expandEnv bool) 
 	return fmt.Errorf("invalid %s configuration field types", strings.ToUpper(format))
 }
 
+func configDecodeOptions(format string, expandEnv bool) viper.DecoderConfigOption {
+	decodeHook := mapstructure.ComposeDecodeHookFunc(
+		environmentDecodeHook(expandEnv),
+		durationDecodeHook(expandEnv),
+	)
+	return func(options *mapstructure.DecoderConfig) {
+		options.TagName = "mapstructure," + format
+		options.WeaklyTypedInput = false
+		options.ZeroFields = true
+		options.DecodeHook = decodeHook
+	}
+}
+
 // YAML errors can contain scalar values, including credentials. Report only a
 // location extracted from the diagnostic, never its message or cause chain.
 var yamlErrorLine = regexp.MustCompile(`line ([0-9]+)(?:[: ,]|$)`)
@@ -125,8 +133,8 @@ var (
 	errMissingConfigEnv = errors.New("missing environment variable")
 )
 
-// Expanded text retains its origin so an empty timeout expansion is invalid.
-type expandedEnvValue string
+// Resolved text skips expansion and preserves whether a timeout expanded to empty.
+type resolvedConfigValue string
 
 // Data source names are map keys, and remain literal during value expansion.
 type dataSourceKey string
@@ -154,7 +162,7 @@ func environmentDecodeHook(expandEnv bool) mapstructure.DecodeHookFuncType {
 		if err != nil {
 			return nil, errMissingConfigEnv
 		}
-		return expandedEnvValue(expanded), nil
+		return resolvedConfigValue(expanded), nil
 	}
 }
 
@@ -172,7 +180,7 @@ func durationDecodeHook(expandEnv bool) mapstructure.DecodeHookFuncValue {
 				return time.Duration(0), nil
 			}
 			raw = value
-		case expandedEnvValue:
+		case resolvedConfigValue:
 			raw = string(value)
 		default:
 			return nil, errInvalidDuration
