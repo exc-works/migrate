@@ -23,14 +23,13 @@ func TestHookConfigKindPanicsWhenNoKindIsSet(t *testing.T) {
 
 func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
 	t.Setenv("TEST_HOOK_TIMEOUT", "12s")
-	t.Setenv("TEST_ERR_TIMEOUT", "45s")
 	t.Setenv("TEST_HOOK_SCRIPT", "hooks/verify.ts")
 	t.Setenv("TEST_HOOK_ARG", "started")
 
 	input := FileConfig{
 		Dialect:          "postgres",
 		DataSourceName:   "example-dsn",
-		ErrorHookTimeout: "${TEST_ERR_TIMEOUT}",
+		ErrorHookTimeout: 45 * time.Second,
 		Hooks: &HooksConfig{
 			BeforeUp: []HookConfig{{
 				Name:    "notify",
@@ -59,6 +58,10 @@ func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(string(jsonBytes), `"error_hook_timeout":"45s"`) ||
+		!strings.Contains(string(yamlBytes), "error_hook_timeout: 45s") {
+		t.Fatal("expected the timeout to be serialized as duration text in both formats")
+	}
 
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "conf")
@@ -80,9 +83,8 @@ func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
 		t.Fatalf("JSON and YAML hook configs differ: json=%+v yaml=%+v", jsonCfg.Hooks, yamlCfg.Hooks)
 	}
 
-	d, err := yamlCfg.ErrorHookTimeoutDuration()
-	if err != nil || d != 45*time.Second {
-		t.Fatalf("expected error_hook_timeout=45s, got %v err=%v", d, err)
+	if yamlCfg.ErrorHookTimeout != 45*time.Second {
+		t.Fatalf("expected error_hook_timeout=45s, got %v", yamlCfg.ErrorHookTimeout)
 	}
 
 	beforeUp := yamlCfg.Hooks.BeforeUp[0]
@@ -292,6 +294,11 @@ data_sources:
 	if len(targets) != 2 {
 		t.Fatalf("expected 2 targets, got %d", len(targets))
 	}
+	for _, target := range targets {
+		if target.Config.ErrorHookTimeout != 20*time.Second {
+			t.Fatalf("target %q got error_hook_timeout=%v, want 20s", target.Name, target.Config.ErrorHookTimeout)
+		}
+	}
 
 	// Mutate target 0 hooks and ensure target 1 and parent config remain untouched.
 	targets[0].Config.Hooks.BeforeUp[0].Name = "mutated"
@@ -395,5 +402,36 @@ hooks:
 `)
 	if _, err := Read(p2, ""); err == nil || !strings.Contains(err.Error(), "positive duration") {
 		t.Fatalf("expected hook timeout error on empty env expansion, got: %v", err)
+	}
+}
+
+func TestErrorHookTimeoutExpandsEnvironmentInRead(t *testing.T) {
+	const envKey = "MIGRATE_TEST_ERROR_HOOK_TIMEOUT"
+	unsetEnvForTest(t, envKey)
+	for _, tc := range []struct {
+		filename string
+		content  string
+	}{
+		{DefaultYAMLFilename, `data_source_name: dsn
+error_hook_timeout: "${` + envKey + `:45s}"
+`},
+		{DefaultJSONFilename, `{"data_source_name":"dsn","error_hook_timeout":"${` + envKey + `:45s}"}`},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			path := writeConfigTestFile(t, t.TempDir(), tc.filename, tc.content)
+			project, err := ReadProject(path, "")
+			if err != nil || project.ErrorHookTimeout != 0 {
+				t.Fatalf("ReadProject should defer environment expansion, got %+v, err=%v", project, err)
+			}
+			cfg, err := Read(path, "")
+			if err != nil || cfg.ErrorHookTimeout != 45*time.Second {
+				t.Fatalf("expected the fallback of 45s, got %+v, err=%v", cfg, err)
+			}
+			t.Setenv(envKey, "1m30s")
+			cfg, err = Read(path, "")
+			if err != nil || cfg.ErrorHookTimeout != 90*time.Second {
+				t.Fatalf("expected the environment value of 90s, got %+v, err=%v", cfg, err)
+			}
+		})
 	}
 }

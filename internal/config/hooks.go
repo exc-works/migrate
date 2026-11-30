@@ -340,16 +340,10 @@ func cloneHooks(hooks *HooksConfig) *HooksConfig {
 	}
 }
 
-// ErrorHookTimeoutDuration validates and parses cfg.ErrorHookTimeout.
-// An empty string returns 0 so callers can fall back to migrate.DefaultErrorHookTimeout.
-func (cfg FileConfig) ErrorHookTimeoutDuration() (time.Duration, error) {
-	raw := strings.TrimSpace(cfg.ErrorHookTimeout)
-	if raw == "" {
-		return 0, nil
-	}
-	duration, err := time.ParseDuration(raw)
+func parseErrorHookTimeout(raw string) (time.Duration, error) {
+	duration, err := time.ParseDuration(strings.TrimSpace(raw))
 	if err != nil || duration <= 0 {
-		return 0, errors.New("error_hook_timeout must be a positive duration")
+		return 0, hookDecodeError("error_hook_timeout must be a positive duration")
 	}
 	return duration, nil
 }
@@ -357,11 +351,6 @@ func (cfg FileConfig) ErrorHookTimeoutDuration() (time.Duration, error) {
 // validateHooksStructure checks structural hook invariants that do not depend on
 // environment variable expansion so ReadProject fails fast on malformed configs.
 func validateHooksStructure(cfg *FileConfig) error {
-	if cfg.ErrorHookTimeout != "" && !envPattern.MatchString(cfg.ErrorHookTimeout) {
-		if _, err := cfg.ErrorHookTimeoutDuration(); err != nil {
-			return err
-		}
-	}
 	if cfg.Hooks == nil {
 		return nil
 	}
@@ -410,19 +399,17 @@ func validateHookItemStructure(phase string, idx int, item HookConfig) error {
 }
 
 func resolveHooksConfig(cfg *FileConfig, base string) error {
-	hadErrorHookTimeout := strings.TrimSpace(cfg.ErrorHookTimeout) != ""
-	if cfg.ErrorHookTimeout != "" {
-		expanded, err := ReplaceEnvVar(cfg.ErrorHookTimeout)
+	if cfg.errorHookTimeoutExpression != "" {
+		expanded, err := ReplaceEnvVar(cfg.errorHookTimeoutExpression)
 		if err != nil {
 			return errors.New("missing environment variable in error_hook_timeout configuration")
 		}
-		cfg.ErrorHookTimeout = strings.TrimSpace(expanded)
-	}
-	if hadErrorHookTimeout && cfg.ErrorHookTimeout == "" {
-		return errors.New("error_hook_timeout must be a positive duration")
-	}
-	if _, err := cfg.ErrorHookTimeoutDuration(); err != nil {
-		return err
+		duration, err := parseErrorHookTimeout(expanded)
+		if err != nil {
+			return err
+		}
+		cfg.ErrorHookTimeout = duration
+		cfg.errorHookTimeoutExpression = ""
 	}
 	if cfg.Hooks == nil {
 		return nil
