@@ -2,10 +2,8 @@ package config
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,7 +13,6 @@ import (
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
-	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -57,82 +54,48 @@ func readConfigFile(path, workingDir string) ([]byte, string, error) {
 	}
 }
 
-func decodeConfig(path string, content []byte, cfg *FileConfig, expandHookTimeoutEnv bool) error {
+func decodeConfig(path string, content []byte, cfg *FileConfig, expandTimeoutEnv bool) error {
 	format := FormatJSON
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ExtensionYML, ExtensionYAML:
 		format = FormatYAML
 	}
-	reader := viper.NewWithOptions(viper.WithDecoderRegistry(configDecoders{}))
+	reader := viper.New()
 	reader.SetConfigType(format)
 	if err := reader.ReadConfig(bytes.NewReader(content)); err != nil {
 		if format == FormatJSON {
 			return formatJSONConfigError(path, content, err)
 		}
-		return err
+		return invalidYAML(err)
 	}
-	err := reader.UnmarshalKey(configDocumentKey, cfg, func(options *mapstructure.DecoderConfig) {
+	decodeHook := durationDecodeHook(expandTimeoutEnv)
+	decodeOptions := func(options *mapstructure.DecoderConfig) {
 		options.TagName = "mapstructure," + format
 		options.WeaklyTypedInput = false
-		options.DecodeHook = errorHookTimeoutDecodeHook(expandHookTimeoutEnv)
-		if format == FormatYAML {
-			options.MatchName = func(key, field string) bool { return key == field }
-		}
-	})
-	switch {
-	case err == nil:
+		options.ZeroFields = true
+		options.DecodeHook = decodeHook
+	}
+	err := reader.Unmarshal(cfg, decodeOptions)
+	// Decode connection maps as units so empty maps reach connection validation.
+	if err == nil {
+		err = reader.UnmarshalKey("data_sources", &cfg.DataSources, decodeOptions)
+	}
+	if err == nil {
+		err = reader.UnmarshalKey("ssh_tunnel", &cfg.SSHTunnel, decodeOptions)
+	}
+	if err == nil {
 		return nil
-	case errors.Is(err, errInvalidErrorHookTimeout):
-		return errInvalidErrorHookTimeout
-	case errors.Is(err, errMissingErrorHookTimeoutEnv):
-		return errMissingErrorHookTimeoutEnv
-	default:
-		return fmt.Errorf("invalid %s configuration field types", strings.ToUpper(format))
 	}
-}
-
-const configDocumentKey = "document"
-
-// configFields keeps the decoded mapping intact when Viper normalizes its keys.
-type configFields map[string]any
-
-type configDecoder func([]byte, map[string]any) error
-
-func (decode configDecoder) Decode(content []byte, target map[string]any) error {
-	fields := make(configFields)
-	if err := decode(content, fields); err != nil {
-		return err
-	}
-	target[configDocumentKey] = fields
-	return nil
-}
-
-type configDecoders struct{}
-
-func (configDecoders) Decoder(format string) (viper.Decoder, error) {
-	switch format {
-	case FormatYAML:
-		return configDecoder(decodeYAML), nil
-	case FormatJSON:
-		return configDecoder(decodeJSON), nil
-	default:
-		return nil, fmt.Errorf("unsupported config format %q", format)
-	}
-}
-
-func decodeJSON(content []byte, fields map[string]any) error {
-	decoder := json.NewDecoder(bytes.NewReader(content))
-	decoder.UseNumber()
-	if err := decoder.Decode(&fields); err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return json.Unmarshal(content, new(json.RawMessage))
+	var fieldErr *mapstructure.DecodeError
+	if errors.As(err, &fieldErr) {
+		switch fieldErr.Unwrap() {
+		case errInvalidDuration:
+			return fmt.Errorf("%s %w", fieldErr.Name(), errInvalidDuration)
+		case errMissingDurationEnv:
+			return fmt.Errorf("%w in %s configuration", errMissingDurationEnv, fieldErr.Name())
 		}
-		return err
 	}
-	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
-		return json.Unmarshal(content, new(json.RawMessage))
-	}
-	return nil
+	return fmt.Errorf("invalid %s configuration field types", strings.ToUpper(format))
 }
 
 // YAML errors can contain scalar values, including credentials. Report only a
@@ -146,31 +109,12 @@ func invalidYAML(err error) error {
 	return errors.New("invalid YAML configuration")
 }
 
-func decodeYAML(content []byte, fields map[string]any) error {
-	decoder := yaml.NewDecoder(bytes.NewReader(content))
-	var document yaml.Node
-	if err := decoder.Decode(&document); err != nil {
-		return invalidYAML(err)
-	}
-	if document.Kind != yaml.DocumentNode || len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
-		return errors.New("YAML configuration must be a mapping")
-	}
-	if err := document.Decode(&fields); err != nil {
-		return invalidYAML(err)
-	}
-	var extra yaml.Node
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return errors.New("YAML configuration must contain exactly one document")
-	}
-	return nil
-}
-
 var (
-	errInvalidErrorHookTimeout    = errors.New("error_hook_timeout must be a positive duration")
-	errMissingErrorHookTimeoutEnv = errors.New("missing environment variable in error_hook_timeout configuration")
+	errInvalidDuration    = errors.New("must be a positive duration")
+	errMissingDurationEnv = errors.New("missing environment variable")
 )
 
-func errorHookTimeoutDecodeHook(expandEnv bool) mapstructure.DecodeHookFunc {
+func durationDecodeHook(expandEnv bool) mapstructure.DecodeHookFunc {
 	durationType := reflect.TypeFor[time.Duration]()
 	parseDuration := mapstructure.StringToTimeDurationHookFunc()
 	expand := func(_, to reflect.Type, data any) (any, error) {
@@ -179,7 +123,7 @@ func errorHookTimeoutDecodeHook(expandEnv bool) mapstructure.DecodeHookFunc {
 		}
 		raw, ok := data.(string)
 		if !ok {
-			return nil, errInvalidErrorHookTimeout
+			return nil, errInvalidDuration
 		}
 		raw = strings.TrimSpace(raw)
 		if raw == "" || (!expandEnv && envPattern.MatchString(raw)) {
@@ -190,7 +134,7 @@ func errorHookTimeoutDecodeHook(expandEnv bool) mapstructure.DecodeHookFunc {
 		}
 		expanded, err := ReplaceEnvVar(raw)
 		if err != nil {
-			return nil, errMissingErrorHookTimeoutEnv
+			return nil, errMissingDurationEnv
 		}
 		return strings.TrimSpace(expanded), nil
 	}
@@ -200,7 +144,7 @@ func errorHookTimeoutDecodeHook(expandEnv bool) mapstructure.DecodeHookFunc {
 		}
 		value, err := mapstructure.DecodeHookExec(parseDuration, from, to)
 		if err != nil || value.(time.Duration) <= 0 {
-			return nil, errInvalidErrorHookTimeout
+			return nil, errInvalidDuration
 		}
 		return value, nil
 	}

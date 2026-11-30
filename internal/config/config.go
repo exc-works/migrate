@@ -25,7 +25,7 @@ type FileConfig struct {
 	MigrateOutOfOrder bool                        `json:"migrate_out_of_order" yaml:"migrate_out_of_order"`
 	LoggerLevel       string                      `json:"logger_level" yaml:"logger_level"`
 	MigrationSource   string                      `json:"migration_source" yaml:"migration_source"`
-	ScriptTimeout     string                      `json:"script_timeout,omitempty" yaml:"script_timeout,omitempty"`
+	ScriptTimeout     time.Duration               `json:"-" yaml:"-" mapstructure:"script_timeout"`
 	ScriptMaxRows     int                         `json:"script_max_rows,omitempty" yaml:"script_max_rows,omitempty"`
 	ScriptMaxBytes    int64                       `json:"script_max_bytes,omitempty" yaml:"script_max_bytes,omitempty"`
 
@@ -71,20 +71,20 @@ func Read(path, workingDir string) (*FileConfig, error) {
 	return cfg, nil
 }
 
-// ReadProject reads migration-generation settings without expanding environment
-// variables for connections or hooks. Database commands use Read.
+// ReadProject reads migration-generation settings and defers environment expansion.
+// Database commands use Read to resolve the full configuration.
 func ReadProject(path, workingDir string) (*FileConfig, error) {
 	cfg, _, err := readProject(path, workingDir, false)
 	return cfg, err
 }
 
-func readProject(path, workingDir string, expandHookTimeoutEnv bool) (*FileConfig, string, error) {
+func readProject(path, workingDir string, expandTimeoutEnv bool) (*FileConfig, string, error) {
 	content, resolvedPath, err := readConfigFile(path, workingDir)
 	if err != nil {
 		return nil, "", err
 	}
 	var cfg FileConfig
-	if err := decodeConfig(resolvedPath, content, &cfg, expandHookTimeoutEnv); err != nil {
+	if err := decodeConfig(resolvedPath, content, &cfg, expandTimeoutEnv); err != nil {
 		return nil, "", err
 	}
 	if workingDir != "" {

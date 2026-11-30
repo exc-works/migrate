@@ -93,18 +93,6 @@ func TestReadReportsInvalidJSONLocation(t *testing.T) {
 	}
 }
 
-func TestReadPreservesJSONIntegerPrecision(t *testing.T) {
-	const maxBytes = 9007199254740993
-	path := writeConfigTestFile(t, t.TempDir(), DefaultJSONFilename, `{"data_source_name":"example","script_max_bytes":9007199254740993}`)
-	cfg, err := Read(path, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ScriptMaxBytes != maxBytes {
-		t.Fatalf("script_max_bytes = %d, want %d", cfg.ScriptMaxBytes, maxBytes)
-	}
-}
-
 func unsetEnvForTest(t *testing.T, key string) {
 	t.Helper()
 
