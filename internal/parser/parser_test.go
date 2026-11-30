@@ -58,3 +58,12 @@ SELECT 1;`
 		t.Fatalf("expected 1 up statement, got %d", len(up))
 	}
 }
+
+func TestDirectionString(t *testing.T) {
+	if DirectionUp.String() != DirectionUpName {
+		t.Fatalf("expected %q, got %q", DirectionUpName, DirectionUp.String())
+	}
+	if DirectionDown.String() != DirectionDownName {
+		t.Fatalf("expected %q, got %q", DirectionDownName, DirectionDown.String())
+	}
+}

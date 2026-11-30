@@ -33,6 +33,53 @@ type SchemaRecord = internalmigrate.SchemaRecord
 // MigrationStatus pairs a parsed Migration with its recorded SchemaRecord (if any).
 type MigrationStatus = internalmigrate.MigrationStatus
 
+// Direction identifies whether migrations are being applied (DirectionUp) or rolled back (DirectionDown).
+type Direction = internalmigrate.Direction
+
+// Canonical migration execution directions.
+const (
+	DirectionUp   = internalmigrate.DirectionUp
+	DirectionDown = internalmigrate.DirectionDown
+)
+
+// HookPhase identifies a lifecycle hook execution point.
+type HookPhase = internalmigrate.HookPhase
+
+// DBExecutor is the database execution interface passed to lifecycle hooks.
+// Callers must close rows returned by QueryContext before the hook exits.
+type DBExecutor = internalmigrate.DBExecutor
+
+// HookEvent carries lifecycle metadata and execution context for a hook invocation.
+type HookEvent = internalmigrate.HookEvent
+
+// HookFunc executes a single lifecycle hook callback.
+type HookFunc = internalmigrate.HookFunc
+
+// Hook defines a single lifecycle hook callback with optional metadata and static preparation.
+type Hook = internalmigrate.Hook
+
+// Hooks holds ordered lifecycle hooks for all run-level and per-step phases.
+type Hooks = internalmigrate.Hooks
+
+// DefaultErrorHookTimeout is the default timeout used when executing error hooks.
+const DefaultErrorHookTimeout = internalmigrate.DefaultErrorHookTimeout
+
+// Lifecycle hook phase identifiers.
+const (
+	HookBeforeUp           = internalmigrate.HookBeforeUp
+	HookAfterUp            = internalmigrate.HookAfterUp
+	HookAfterUpError       = internalmigrate.HookAfterUpError
+	HookBeforeEachUp       = internalmigrate.HookBeforeEachUp
+	HookAfterEachUp        = internalmigrate.HookAfterEachUp
+	HookAfterEachUpError   = internalmigrate.HookAfterEachUpError
+	HookBeforeDown         = internalmigrate.HookBeforeDown
+	HookAfterDown          = internalmigrate.HookAfterDown
+	HookAfterDownError     = internalmigrate.HookAfterDownError
+	HookBeforeEachDown     = internalmigrate.HookBeforeEachDown
+	HookAfterEachDown      = internalmigrate.HookAfterEachDown
+	HookAfterEachDownError = internalmigrate.HookAfterEachDownError
+)
+
 // Status values reported by Service.Status and persisted in the history table.
 const (
 	StatusApplied          = internalmigrate.StatusApplied

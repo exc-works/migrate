@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -26,11 +27,14 @@ type Config struct {
 	Logger  logger.Logger
 
 	SchemaName        string
+	DataSourceName    string
 	MigrateOutOfOrder bool
 	MigrationSource   source.MigrationSource
 	DryRun            bool
 	DryRunOutput      io.Writer
 	ScriptOptions     script.Options
+	Hooks             Hooks
+	ErrorHookTimeout  time.Duration
 }
 
 type Service struct {
@@ -38,13 +42,12 @@ type Service struct {
 	cfg Config
 }
 
-type execContextRunner interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
+type execContextRunner = DBExecutor
 
 func (s *Service) Config() Config {
-	return s.cfg
+	cfg := s.cfg
+	cfg.Hooks = cfg.Hooks.clone()
+	return cfg
 }
 
 // Context includes cancellation supplied by an owned database transport.
@@ -75,6 +78,16 @@ func NewService(ctx context.Context, cfg Config) (*Service, error) {
 	if cfg.DryRunOutput == nil {
 		cfg.DryRunOutput = io.Discard
 	}
+	if cfg.ErrorHookTimeout < 0 {
+		return nil, errors.New("error hook timeout must not be negative")
+	}
+	if cfg.ErrorHookTimeout == 0 {
+		cfg.ErrorHookTimeout = DefaultErrorHookTimeout
+	}
+	if err := validateHooks(cfg.Hooks); err != nil {
+		return nil, err
+	}
+	cfg.Hooks = cfg.Hooks.clone()
 	options, err := cfg.ScriptOptions.Normalize()
 	if err != nil {
 		return nil, err
@@ -196,13 +209,40 @@ func (s *Service) Up() error {
 	if err != nil {
 		return err
 	}
-	nextID := maxID
-	for _, item := range plan {
-		if err := s.applyUp(item.migration, item.step, insertSQL, &nextID); err != nil {
-			return err
-		}
+	if len(plan) == 0 {
+		return nil
 	}
-	return nil
+	if err := s.prepareHooks(DirectionUp); err != nil {
+		return err
+	}
+	if s.cfg.DryRun {
+		return s.writeDryRunPlan(DirectionUp, plan)
+	}
+	planned := migrationsFromPlan(plan)
+	if err := s.runNormalHooks(s.ctx, HookBeforeUp, DirectionUp, nil, planned, nil, nil); err != nil {
+		return err
+	}
+	nextID := maxID
+	applied := make([]Migration, 0, len(plan))
+	for _, item := range plan {
+		if err := s.ctx.Err(); err != nil {
+			current := item.migration
+			runErr := s.runErrorHooks(HookAfterUpError, DirectionUp, planned, applied, &current, err)
+			return errors.Join(err, runErr)
+		}
+		beforeEachDone, err := s.applyUpStep(item.migration, item.step, insertSQL, &nextID, planned, applied)
+		if err != nil {
+			current := item.migration
+			var eachErr error
+			if beforeEachDone {
+				eachErr = s.runErrorHooks(HookAfterEachUpError, DirectionUp, planned, applied, &current, err)
+			}
+			runErr := s.runErrorHooks(HookAfterUpError, DirectionUp, planned, applied, &current, err)
+			return errors.Join(err, eachErr, runErr)
+		}
+		applied = append(applied, item.migration)
+	}
+	return s.runNormalHooks(s.ctx, HookAfterUp, DirectionUp, nil, planned, applied, nil)
 }
 
 func (s *Service) Down(toVersion string, all bool) error {
@@ -251,21 +291,69 @@ func (s *Service) Down(toVersion string, all bool) error {
 	if err != nil {
 		return err
 	}
-	for _, item := range plan {
-		if err := s.applyDown(item.migration, item.step, deleteSQL); err != nil {
-			return err
-		}
+	if len(plan) == 0 {
+		return nil
 	}
-	return nil
+	if err := s.prepareHooks(DirectionDown); err != nil {
+		return err
+	}
+	if s.cfg.DryRun {
+		return s.writeDryRunPlan(DirectionDown, plan)
+	}
+	planned := migrationsFromPlan(plan)
+	if err := s.runNormalHooks(s.ctx, HookBeforeDown, DirectionDown, nil, planned, nil, nil); err != nil {
+		return err
+	}
+	applied := make([]Migration, 0, len(plan))
+	for _, item := range plan {
+		if err := s.ctx.Err(); err != nil {
+			current := item.migration
+			runErr := s.runErrorHooks(HookAfterDownError, DirectionDown, planned, applied, &current, err)
+			return errors.Join(err, runErr)
+		}
+		beforeEachDone, err := s.applyDownStep(item.migration, item.step, deleteSQL, planned, applied)
+		if err != nil {
+			current := item.migration
+			var eachErr error
+			if beforeEachDone {
+				eachErr = s.runErrorHooks(HookAfterEachDownError, DirectionDown, planned, applied, &current, err)
+			}
+			runErr := s.runErrorHooks(HookAfterDownError, DirectionDown, planned, applied, &current, err)
+			return errors.Join(err, eachErr, runErr)
+		}
+		applied = append(applied, item.migration)
+	}
+	return s.runNormalHooks(s.ctx, HookAfterDown, DirectionDown, nil, planned, applied, nil)
 }
 
 func (s *Service) applyUp(m Migration, step migrationStep, insertSQL string, nextID *uint64) error {
-	return s.withStepTransaction(step, func(runner execContextRunner) error {
+	_, err := s.applyUpStep(m, step, insertSQL, nextID, nil, nil)
+	return err
+}
+
+func (s *Service) applyUpStep(
+	m Migration,
+	step migrationStep,
+	insertSQL string,
+	nextID *uint64,
+	planned []Migration,
+	applied []Migration,
+) (bool, error) {
+	beforeEachDone := false
+	err := s.withStepTransaction(step, func(runner execContextRunner) error {
+		current := m
+		if err := s.runNormalHooks(s.ctx, HookBeforeEachUp, DirectionUp, runner, planned, applied, &current); err != nil {
+			return err
+		}
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		beforeEachDone = true
 		if err := s.executeStep(runner, step); err != nil {
 			return err
 		}
-		if s.cfg.DryRun {
-			return nil
+		if err := s.runNormalHooks(s.ctx, HookAfterEachUp, DirectionUp, runner, planned, applied, &current); err != nil {
+			return err
 		}
 		*nextID = *nextID + 1
 		record := SchemaRecord{
@@ -281,21 +369,43 @@ func (s *Service) applyUp(m Migration, step migrationStep, insertSQL string, nex
 		}
 		return nil
 	})
+	return beforeEachDone, err
 }
 
 func (s *Service) applyDown(m Migration, step migrationStep, deleteSQL string) error {
-	return s.withStepTransaction(step, func(runner execContextRunner) error {
+	_, err := s.applyDownStep(m, step, deleteSQL, nil, nil)
+	return err
+}
+
+func (s *Service) applyDownStep(
+	m Migration,
+	step migrationStep,
+	deleteSQL string,
+	planned []Migration,
+	applied []Migration,
+) (bool, error) {
+	beforeEachDone := false
+	err := s.withStepTransaction(step, func(runner execContextRunner) error {
+		current := m
+		if err := s.runNormalHooks(s.ctx, HookBeforeEachDown, DirectionDown, runner, planned, applied, &current); err != nil {
+			return err
+		}
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		beforeEachDone = true
 		if err := s.executeStep(runner, step); err != nil {
 			return err
 		}
-		if s.cfg.DryRun {
-			return nil
+		if err := s.runNormalHooks(s.ctx, HookAfterEachDown, DirectionDown, runner, planned, applied, &current); err != nil {
+			return err
 		}
 		if _, err := runner.ExecContext(s.ctx, deleteSQL, m.Filename); err != nil {
 			return fmt.Errorf("delete migration history %s: %w", m.Filename, err)
 		}
 		return nil
 	})
+	return beforeEachDone, err
 }
 
 func (s *Service) withTx(fn func(runner execContextRunner) error) (err error) {
@@ -308,16 +418,35 @@ func (s *Service) withTx(fn func(runner execContextRunner) error) (err error) {
 	if s.cfg.Dialect != nil && s.cfg.Dialect.Name() == dialect.NameClickHouse {
 		return fn(s.cfg.DB)
 	}
-	tx, err := s.cfg.DB.BeginTx(s.ctx, nil)
+	conn, tx, err := s.beginTx()
 	if err != nil {
 		return err
 	}
+	// Closing the dedicated connection waits for the driver operation if
+	// database/sql started rolling back the transaction on cancellation.
+	defer conn.Close()
 	committed := false
 	defer func() {
-		if !committed {
-			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-				err = errors.Join(err, fmt.Errorf("rollback failed: %w", rbErr))
+		if committed {
+			return
+		}
+		rbErr := tx.Rollback()
+		if errors.Is(rbErr, sql.ErrTxDone) {
+			if s.ctx.Err() != nil {
+				// Match database/sql's reuse rule for background rollback.
+				// Close waits for rollback and validates the connection on return.
+				_ = conn.Raw(func(raw any) error {
+					_, canReset := raw.(driver.SessionResetter)
+					_, canValidate := raw.(driver.Validator)
+					if !canReset || !canValidate {
+						return driver.ErrBadConn
+					}
+					return nil
+				})
 			}
+		} else if rbErr != nil {
+			err = errors.Join(err, fmt.Errorf("rollback failed: %w", rbErr))
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
 	if err = fn(tx); err != nil {
@@ -328,6 +457,27 @@ func (s *Service) withTx(fn func(runner execContextRunner) error) (err error) {
 	}
 	committed = true
 	return nil
+}
+
+func (s *Service) beginTx() (*sql.Conn, *sql.Tx, error) {
+	// Preserve DB.BeginTx's retries for bad connections during BEGIN.
+	var beginErr error
+	for range 3 {
+		conn, err := s.cfg.DB.Conn(s.ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		tx, err := conn.BeginTx(s.ctx, nil)
+		if err == nil {
+			return conn, tx, nil
+		}
+		_ = conn.Close()
+		if !errors.Is(err, driver.ErrBadConn) {
+			return nil, nil, err
+		}
+		beginErr = err
+	}
+	return nil, nil, beginErr
 }
 
 func (s *Service) loadMigrations(parseUp, parseDown bool) ([]Migration, error) {
