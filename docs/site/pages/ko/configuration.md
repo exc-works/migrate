@@ -173,6 +173,44 @@ migrate status --output json
 
 최상위 `ssh_tunnel`을 공유합니다. 개별 SSH 객체는 전체를 교체하며, 생략 또는 `null`은 상속합니다. [SSH](./ssh-tunnels)를 참고하세요. 실제 DB는 한 번만 등록하고 같은 DB에 명령을 중복 실행하지 마세요. 실행 중 파일과 의존성을 변경하지 말고 실패 후 데이터와 이력을 확인한 뒤 재시도합니다.
 
+## 수명 주기 훅 설정 {#lifecycle-hooks}
+
+YAML 또는 JSON 설정의 최상위에 `hooks`를 추가하면 마이그레이션 전후에 검사나 알림을 실행할 수 있습니다. 다음은 YAML 예시입니다.
+
+```yaml
+hooks:
+  before_up:
+    - name: check database
+      sql: hooks/check.sql
+      timeout: 5s
+```
+
+설정 파일이 있는 디렉터리에 `hooks/check.sql`을 만들고 `SELECT 1;`을 넣습니다. 그런 다음 대기 중인 마이그레이션을 미리 보고 적용합니다.
+
+```sh
+migrate up --dry-run
+migrate up
+```
+
+`--dry-run`은 성공 경로의 훅을 표시하며 미리 보기 중에는 훅을 실행하지 않습니다. `data_sources`를 사용하면 각 데이터베이스가 훅을 독립적으로 실행합니다.
+
+같은 단계의 훅은 설정에 적힌 순서대로 실행됩니다.
+
+| 범위 | `up` | `down` |
+| --- | --- | --- |
+| 전체 실행 | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
+| 개별 마이그레이션 | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
+
+- `sql`은 독립된 `.sql` 파일을 실행합니다. 문장은 세미콜론으로 끝냅니다.
+- `script`는 동기 함수 `run(db, event)`를 내보내는 JS, TS, MJS 파일을 실행합니다. `event`는 읽기 전용입니다.
+- `command`는 `["./scripts/notify.sh", "up"]` 같은 인수 배열을 받습니다. 실행 환경을 상속하며 `working_dir`로 작업 디렉터리를 정할 수 있습니다.
+
+SQL과 스크립트의 상대 경로 및 명령의 `working_dir`는 설정 파일이 있는 디렉터리를 기준으로 합니다. 훅마다 실행 방식을 하나만 지정합니다. `timeout`(예: `5s`)은 개별 훅의 실행 시간을 제한합니다. `error_hook_timeout`은 각 오류 단계의 전체 시간 제한이며 기본값은 `30s`입니다.
+
+트랜잭션을 사용하는 단계 전후의 SQL과 스크립트 훅은 해당 트랜잭션을 공유합니다. 오류 훅은 정리 작업 후에 실행됩니다. 외부 명령이 데이터베이스에 연결하면 별도 세션을 사용합니다. 전체 실행의 `after_up` 또는 `after_down`이 실패할 때는 마이그레이션 단계가 이미 커밋된 상태입니다.
+
+Go에서는 `migrate.Config.Hooks`에 콜백을 등록하고 `migrate.HookEvent.DB`를 통해 데이터베이스를 사용할 수 있습니다.
+
 ## 작업 디렉터리
 
 ```sh

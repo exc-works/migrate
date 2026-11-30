@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-11-30
+
+### Added
+- Run-level and per-migration lifecycle hooks for `up` and `down`, with success
+  and failure phases. Configure SQL, JS/TS/MJS, or command hooks in YAML or JSON,
+  or register Go callbacks through `migrate.Config.Hooks`.
+- Preview hooks in dry-run plans without executing them. Multi-source runs
+  execute hooks independently for each database and report failures per source.
+- Read-only event metadata and editor declarations for hook scripts.
+
+### Changed
+- Expand environment placeholders in configuration values before parsing
+  durations such as `script_timeout`. Configuration keys are case-insensitive,
+  including names under `data_sources`, which are normalized to lowercase.
+- Reorganize the documentation site around tasks, with complete topic guides
+  and localized navigation in all twelve supported languages.
+
 ## [1.7.0] - 2026-11-04
 
 ### Added

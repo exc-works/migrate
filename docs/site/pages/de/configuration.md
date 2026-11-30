@@ -173,6 +173,44 @@ Fehler stoppen andere Datenbanken nicht. Die Ergebnisse werden je Verbindung zus
 
 Ein globales `ssh_tunnel` dient allen Verbindungen. Ein lokales Objekt ersetzt es vollständig; fehlt es oder ist es `null`, wird das globale geerbt. Siehe [SSH](./ssh-tunnels). Jede tatsächliche Datenbank nur einmal eintragen und überlappende Aufrufe serialisieren. Dateien und Abhängigkeiten während des Laufs unverändert lassen; vor Wiederholungen Daten und Verlauf prüfen.
 
+## Lebenszyklus-Hooks konfigurieren {#lifecycle-hooks}
+
+Füge `hooks` auf oberster Ebene der YAML- oder JSON-Konfiguration hinzu, um bei Migrationen Prüfungen oder Benachrichtigungen auszuführen. Dieses Beispiel verwendet YAML.
+
+```yaml
+hooks:
+  before_up:
+    - name: check database
+      sql: hooks/check.sql
+      timeout: 5s
+```
+
+Lege `hooks/check.sql` im Verzeichnis der Konfigurationsdatei an und schreibe `SELECT 1;` hinein. Zeige dann eine ausstehende Migration als Vorschau an und führe sie aus.
+
+```sh
+migrate up --dry-run
+migrate up
+```
+
+`--dry-run` zeigt die Hooks für den Erfolgsfall an, ohne sie auszuführen. Mit `data_sources` führt jede Datenbank ihre Hooks unabhängig aus.
+
+Hooks derselben Phase laufen in der Reihenfolge der Konfiguration.
+
+| Geltungsbereich | `up` | `down` |
+| --- | --- | --- |
+| Gesamter Lauf | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
+| Einzelne Migration | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
+
+- `sql` führt eine eigenständige `.sql`-Datei aus. Schließe Anweisungen mit einem Semikolon ab.
+- `script` führt eine JS-, TS- oder MJS-Datei aus, die die synchrone Funktion `run(db, event)` exportiert. `event` ist schreibgeschützt.
+- `command` erwartet eine Argumentliste wie `["./scripts/notify.sh", "up"]`. Der Befehl erbt die Umgebung. `working_dir` gibt sein Arbeitsverzeichnis an.
+
+Relative SQL- und Skriptpfade sowie `working_dir` beziehen sich auf das Verzeichnis der Konfigurationsdatei. Jeder Hook hat genau eine Ausführungsart. `timeout`, beispielsweise `5s`, begrenzt einen Hook. `error_hook_timeout` begrenzt die gesamte Fehlerphase und beträgt standardmäßig `30s`.
+
+SQL- und Skript-Hooks vor oder nach einem transaktionalen Schritt teilen dessen Transaktion. Fehler-Hooks laufen nach dem Aufräumen. Verbindet sich ein externer Befehl mit der Datenbank, öffnet er eine eigene Sitzung. Schlägt `after_up` oder `after_down` am Ende des Laufs fehl, sind die Migrationsschritte bereits festgeschrieben.
+
+Go-Anwendungen registrieren Callbacks über `migrate.Config.Hooks` und greifen mit `migrate.HookEvent.DB` auf die Datenbank zu.
+
 ## Arbeitsverzeichnis
 
 ```sh

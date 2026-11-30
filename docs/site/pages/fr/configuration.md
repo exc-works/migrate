@@ -173,6 +173,44 @@ Une erreur n’arrête pas les autres bases. Les résultats sont regroupés par 
 
 Un `ssh_tunnel` global sert de configuration commune. Un objet SSH local le remplace entièrement ; absent ou `null`, il l’hérite. Voir [SSH](./ssh-tunnels). Ne configurez chaque base réelle qu’une fois, ne lancez pas de migrations concurrentes dessus et ne modifiez pas les dépendances pendant l’exécution. Vérifiez données et historique avant de relancer après un échec.
 
+## Configurer les hooks de cycle de vie {#lifecycle-hooks}
+
+Ajoutez `hooks` à la racine de la configuration YAML ou JSON pour effectuer des vérifications ou envoyer des notifications pendant les migrations. Cet exemple utilise YAML.
+
+```yaml
+hooks:
+  before_up:
+    - name: check database
+      sql: hooks/check.sql
+      timeout: 5s
+```
+
+Créez `hooks/check.sql` dans le répertoire du fichier de configuration et écrivez-y `SELECT 1;`. Prévisualisez puis appliquez une migration en attente.
+
+```sh
+migrate up --dry-run
+migrate up
+```
+
+`--dry-run` affiche les hooks du scénario de réussite sans les exécuter. Avec `data_sources`, chaque base exécute ses hooks indépendamment.
+
+Les hooks d'une même phase s'exécutent dans l'ordre de la configuration.
+
+| Portée | `up` | `down` |
+| --- | --- | --- |
+| Exécution complète | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
+| Chaque migration | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
+
+- `sql` exécute un fichier `.sql` autonome. Terminez les instructions par un point-virgule.
+- `script` exécute un fichier JS, TS ou MJS qui exporte la fonction synchrone `run(db, event)`. L'événement est en lecture seule.
+- `command` prend un tableau d'arguments comme `["./scripts/notify.sh", "up"]`. La commande hérite de l'environnement. `working_dir` définit son répertoire de travail.
+
+Les chemins relatifs des fichiers SQL et des scripts, ainsi que `working_dir`, sont résolus à partir du répertoire du fichier de configuration. Choisissez un seul mode d'exécution par hook. `timeout`, par exemple `5s`, limite un hook. `error_hook_timeout` limite chaque phase d'erreur et vaut `30s` par défaut.
+
+Les hooks SQL et les scripts avant ou après une étape transactionnelle partagent sa transaction. Les hooks d'erreur s'exécutent après le nettoyage. Une commande externe qui se connecte à la base ouvre une session distincte. Si `after_up` ou `after_down` échoue en fin d'exécution, les étapes ont déjà été validées.
+
+En Go, enregistrez vos fonctions de rappel dans `migrate.Config.Hooks` et accédez à la base avec `migrate.HookEvent.DB`.
+
 ## Dossier de travail
 
 ```sh
