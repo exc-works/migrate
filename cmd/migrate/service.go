@@ -41,10 +41,6 @@ func newTargetCommandService(ctx context.Context, c *config.FileConfig, dataSour
 	if err != nil {
 		return nil, nil, err
 	}
-	errorHookTimeout, err := c.ErrorHookTimeoutDuration()
-	if err != nil {
-		return nil, nil, err
-	}
 	d, err := dialect.FromName(c.Dialect)
 	if err != nil {
 		return nil, nil, err
@@ -106,7 +102,7 @@ func newTargetCommandService(ctx context.Context, c *config.FileConfig, dataSour
 		DryRunOutput:     plan,
 		ScriptOptions:    options,
 		Hooks:            buildCLIHooks(c.Hooks, d.Name(), options, svcLogger, collectHookRedactionSecrets(c)),
-		ErrorHookTimeout: errorHookTimeout,
+		ErrorHookTimeout: c.ErrorHookTimeout,
 	})
 	if err != nil {
 		return nil, nil, err

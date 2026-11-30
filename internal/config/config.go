@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/exc-works/migrate/internal/dialect"
 	"github.com/exc-works/migrate/internal/tunnel"
@@ -29,9 +30,13 @@ type FileConfig struct {
 	ScriptMaxBytes    int64                       `json:"script_max_bytes,omitempty" yaml:"script_max_bytes,omitempty"`
 
 	// ErrorHookTimeout is the shared time limit for the hooks in an error phase.
-	ErrorHookTimeout string `json:"error_hook_timeout,omitempty" yaml:"error_hook_timeout,omitempty"`
+	// Zero lets the migration service use its default.
+	ErrorHookTimeout time.Duration `json:"-" yaml:"-"`
 	// Hooks configures the ordered lifecycle hooks for each migration target.
 	Hooks *HooksConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+
+	// errorHookTimeoutExpression is kept until Read resolves environment variables.
+	errorHookTimeoutExpression string
 }
 
 func Read(path, workingDir string) (*FileConfig, error) {

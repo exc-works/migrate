@@ -27,6 +27,66 @@ const (
 	DefaultJSONFilename            = "migration_config" + ExtensionJSON
 )
 
+type fileConfigFields FileConfig
+
+// fileConfigDocument keeps the timeout as duration text in YAML and JSON.
+type fileConfigDocument struct {
+	fileConfigFields `yaml:",inline"`
+	ErrorHookTimeout string `json:"error_hook_timeout,omitempty" yaml:"error_hook_timeout,omitempty"`
+}
+
+func (cfg FileConfig) document() fileConfigDocument {
+	timeout := cfg.errorHookTimeoutExpression
+	if cfg.ErrorHookTimeout != 0 {
+		timeout = cfg.ErrorHookTimeout.String()
+	}
+	return fileConfigDocument{
+		fileConfigFields: fileConfigFields(cfg),
+		ErrorHookTimeout: timeout,
+	}
+}
+
+func (doc fileConfigDocument) decode(cfg *FileConfig) error {
+	decoded := FileConfig(doc.fileConfigFields)
+	decoded.ErrorHookTimeout = 0
+	decoded.errorHookTimeoutExpression = ""
+	if raw := strings.TrimSpace(doc.ErrorHookTimeout); envPattern.MatchString(raw) {
+		decoded.errorHookTimeoutExpression = raw
+	} else if raw != "" {
+		duration, err := parseErrorHookTimeout(raw)
+		if err != nil {
+			return err
+		}
+		decoded.ErrorHookTimeout = duration
+	}
+	*cfg = decoded
+	return nil
+}
+
+func (cfg FileConfig) MarshalJSON() ([]byte, error) {
+	return json.Marshal(cfg.document())
+}
+
+func (cfg *FileConfig) UnmarshalJSON(data []byte) error {
+	doc := cfg.document()
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	return doc.decode(cfg)
+}
+
+func (cfg FileConfig) MarshalYAML() (any, error) {
+	return cfg.document(), nil
+}
+
+func (cfg *FileConfig) UnmarshalYAML(node *yaml.Node) error {
+	doc := cfg.document()
+	if err := node.Decode(&doc); err != nil {
+		return err
+	}
+	return doc.decode(cfg)
+}
+
 func readConfigFile(path, workingDir string) ([]byte, string, error) {
 	if path != "" {
 		if workingDir != "" {
@@ -70,6 +130,10 @@ func decodeConfig(path string, content []byte, cfg *FileConfig) error {
 var yamlErrorLine = regexp.MustCompile(`line ([0-9]+)(?:[: ,]|$)`)
 
 func invalidYAML(err error) error {
+	var hookErr hookDecodeError
+	if errors.As(err, &hookErr) {
+		return hookErr
+	}
 	if match := yamlErrorLine.FindStringSubmatch(err.Error()); len(match) == 2 {
 		return fmt.Errorf("invalid YAML configuration at line %s", match[1])
 	}
