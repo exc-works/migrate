@@ -321,14 +321,70 @@ hooks:
 	}
 }
 
-func TestHooksConfigJSONRejectsUnknownKeys(t *testing.T) {
-	dir := t.TempDir()
-	p1 := writeConfigTestFile(t, dir, "bad_phase.json", `{"data_source_name":"dsn","hooks":{"before_upp":[{"sql":"a.sql"}]}}`)
-	if _, err := Read(p1, ""); err == nil {
-		t.Fatal("expected error for unknown JSON hook phase")
+func TestHooksConfigJSONRejectsUnknownDuplicateAndSanitizesPath(t *testing.T) {
+	cases := []struct {
+		name    string
+		json    string
+		wantSub string
+	}{
+		{
+			name:    "unknown phase",
+			json:    `{"data_source_name":"dsn","hooks":{"before_upp":[{"sql":"a.sql"}]}}`,
+			wantSub: "unknown key",
+		},
+		{
+			name:    "unknown hook field",
+			json:    `{"data_source_name":"dsn","hooks":{"before_up":[{"cmd":["echo"]}]}}`,
+			wantSub: "unknown key",
+		},
+		{
+			name:    "duplicate phase key",
+			json:    `{"data_source_name":"dsn","hooks":{"before_up":[{"sql":"a.sql"}],"before_up":[{"sql":"b.sql"}]}}`,
+			wantSub: "duplicate key",
+		},
+		{
+			name:    "duplicate hook field",
+			json:    `{"data_source_name":"dsn","hooks":{"before_up":[{"sql":"first.sql","sql":"second.sql"}]}}`,
+			wantSub: "duplicate key",
+		},
 	}
-	p2 := writeConfigTestFile(t, dir, "bad_field.json", `{"data_source_name":"dsn","hooks":{"before_up":[{"cmd":["echo"]}]}}`)
-	if _, err := Read(p2, ""); err == nil {
-		t.Fatal("expected error for unknown JSON hook field")
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := writeConfigTestFile(t, dir, "config.json", tc.json)
+			_, err := Read(p, "")
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantSub)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantSub, err)
+			}
+			if strings.Contains(err.Error(), dir) {
+				t.Fatalf("JSON hook error leaked absolute config path: %v", err)
+			}
+		})
+	}
+}
+
+func TestHooksConfigRejectsEmptyExpandedTimeouts(t *testing.T) {
+	t.Setenv("EMPTY_HOOK_TIMEOUT", "   ")
+	dir := t.TempDir()
+
+	p1 := writeConfigTestFile(t, dir, "err_timeout.yml", `data_source_name: dsn
+error_hook_timeout: "${EMPTY_HOOK_TIMEOUT}"
+`)
+	if _, err := Read(p1, ""); err == nil || !strings.Contains(err.Error(), "error_hook_timeout") {
+		t.Fatalf("expected error_hook_timeout error on empty env expansion, got: %v", err)
+	}
+
+	p2 := writeConfigTestFile(t, dir, "hook_timeout.yml", `data_source_name: dsn
+hooks:
+  before_up:
+    - command: ["echo", "hi"]
+      timeout: "${EMPTY_HOOK_TIMEOUT}"
+`)
+	if _, err := Read(p2, ""); err == nil || !strings.Contains(err.Error(), "positive duration") {
+		t.Fatalf("expected hook timeout error on empty env expansion, got: %v", err)
 	}
 }

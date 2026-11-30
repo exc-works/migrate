@@ -69,6 +69,54 @@ type HooksConfig struct {
 	AfterDownError     []HookConfig `json:"after_down_error,omitempty" yaml:"after_down_error,omitempty"`
 }
 
+type hookDecodeError string
+
+func (e hookDecodeError) Error() string {
+	return string(e)
+}
+
+func validateJSONObjectKeys(data []byte, allowed map[string]struct{}, errMsg string) (bool, error) {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return true, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return false, hookDecodeError(errMsg)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return false, hookDecodeError(errMsg)
+	}
+	seen := make(map[string]struct{})
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return false, hookDecodeError(errMsg)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return false, hookDecodeError(errMsg)
+		}
+		if _, ok := allowed[key]; !ok {
+			return false, hookDecodeError(errMsg + ": unknown key")
+		}
+		if _, dup := seen[key]; dup {
+			return false, hookDecodeError(errMsg + ": duplicate key")
+		}
+		seen[key] = struct{}{}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return false, hookDecodeError(errMsg)
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return false, hookDecodeError(errMsg)
+	}
+	return false, nil
+}
+
 type hookConfigAlias HookConfig
 
 var validHookConfigKeys = map[string]struct{}{
@@ -81,11 +129,19 @@ var validHookConfigKeys = map[string]struct{}{
 }
 
 func (h *HookConfig) UnmarshalJSON(data []byte) error {
+	isNull, err := validateJSONObjectKeys(data, validHookConfigKeys, "invalid hook configuration")
+	if err != nil {
+		return err
+	}
+	if isNull {
+		*h = HookConfig{}
+		return nil
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var alias hookConfigAlias
 	if err := dec.Decode(&alias); err != nil {
-		return errors.New("invalid hook configuration")
+		return hookDecodeError("invalid hook configuration")
 	}
 	*h = HookConfig(alias)
 	return nil
@@ -121,11 +177,23 @@ var validHooksConfigKeys = map[string]struct{}{
 }
 
 func (h *HooksConfig) UnmarshalJSON(data []byte) error {
+	isNull, err := validateJSONObjectKeys(data, validHooksConfigKeys, "invalid hooks configuration")
+	if err != nil {
+		return err
+	}
+	if isNull {
+		*h = HooksConfig{}
+		return nil
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var alias hooksConfigAlias
 	if err := dec.Decode(&alias); err != nil {
-		return errors.New("invalid hooks configuration")
+		var nested hookDecodeError
+		if errors.As(err, &nested) {
+			return nested
+		}
+		return hookDecodeError("invalid hooks configuration")
 	}
 	*h = HooksConfig(alias)
 	return nil
@@ -326,12 +394,16 @@ func validateHookItemStructure(phase string, idx int, item HookConfig) error {
 }
 
 func resolveHooksConfig(cfg *FileConfig, base string) error {
+	hadErrorHookTimeout := strings.TrimSpace(cfg.ErrorHookTimeout) != ""
 	if cfg.ErrorHookTimeout != "" {
 		expanded, err := ReplaceEnvVar(cfg.ErrorHookTimeout)
 		if err != nil {
 			return errors.New("missing environment variable in error_hook_timeout configuration")
 		}
 		cfg.ErrorHookTimeout = strings.TrimSpace(expanded)
+	}
+	if hadErrorHookTimeout && cfg.ErrorHookTimeout == "" {
+		return errors.New("error_hook_timeout must be a positive duration")
 	}
 	if _, err := cfg.ErrorHookTimeoutDuration(); err != nil {
 		return err
@@ -361,6 +433,8 @@ func resolveHookItem(phase string, idx int, item *HookConfig, base string) error
 		}
 		return out, nil
 	}
+
+	hadTimeout := strings.TrimSpace(item.Timeout) != ""
 
 	var err error
 	if item.Name, err = expandField(item.Name); err != nil {
@@ -419,7 +493,7 @@ func resolveHookItem(phase string, idx int, item *HookConfig, base string) error
 	if !hasCommand && item.WorkingDir != "" {
 		return fmt.Errorf("hook %s[%d]: working_dir is only allowed for command hooks", phase, idx)
 	}
-	if item.Timeout != "" {
+	if hadTimeout {
 		duration, err := time.ParseDuration(item.Timeout)
 		if err != nil || duration <= 0 {
 			return fmt.Errorf("hook %s[%d]: timeout must be a positive duration", phase, idx)

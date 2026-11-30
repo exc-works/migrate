@@ -124,6 +124,10 @@ func resolveTunnelConfig(o *tunnel.Options, base string) error {
 }
 
 func formatJSONConfigError(path string, content []byte, err error) error {
+	var hookErr hookDecodeError
+	if errors.As(err, &hookErr) {
+		return hookErr
+	}
 	var syntaxErr *json.SyntaxError
 	if !errors.As(err, &syntaxErr) {
 		return fmt.Errorf("invalid JSON in config file %q: %w", path, err)
