@@ -405,6 +405,10 @@ func (s *Service) invokeHook(
 		failed = true
 		return wrapHookError("", phase, hook, err)
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		failed = true
+		return wrapHookError("", phase, hook, ctxErr)
+	}
 	return nil
 }
 

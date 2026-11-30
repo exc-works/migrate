@@ -917,3 +917,48 @@ func TestHookErrorsAreSanitizedWhilePreservingUnwrap(t *testing.T) {
 		t.Fatalf("raw prepare error leaked into Error(): %v", prepErr)
 	}
 }
+
+func TestCanceledHookDiscardsLazyConnection(t *testing.T) {
+	db := openHookTestSQLite(t)
+	files := []source.Migration{{
+		Filename: "V1__init.sql",
+		Source:   migrationSQL("CREATE TABLE items (id INTEGER);", "DROP TABLE items;"),
+	}}
+	setup := newSQLiteHookService(t, context.Background(), db, files, Hooks{}, false, nil)
+	if err := setup.Create(); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	svc := newSQLiteHookService(t, ctx, db, files, Hooks{
+		BeforeUp: []Hook{{
+			Name: "open-tx-then-cancel",
+			Run: func(hookCtx context.Context, ev HookEvent) error {
+				if _, err := ev.DB.ExecContext(hookCtx, "BEGIN"); err != nil {
+					return err
+				}
+				cancel()
+				return nil
+			},
+		}},
+	}, false, nil)
+	if err := svc.Up(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got: %v", err)
+	}
+
+	// If the canceled connection was discarded instead of returned with an open
+	// BEGIN transaction, a new transaction on the pool succeeds immediately.
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("expected clean connection from pool after canceled hook, got: %v", err)
+	}
+	if _, err := tx.Exec("CREATE TABLE verify_clean (id INTEGER);"); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("expected clean write on fresh tx, got: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit clean tx: %v", err)
+	}
+}
