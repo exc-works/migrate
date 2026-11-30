@@ -187,6 +187,37 @@ func (s *Service) prepareHooks(direction string) error {
 	return nil
 }
 
+type hookError struct {
+	msg   string
+	cause error
+}
+
+func (e *hookError) Error() string {
+	return e.msg
+}
+
+func (e *hookError) Unwrap() error {
+	return e.cause
+}
+
+func wrapHookError(prefix string, phase HookPhase, hook Hook, cause error) error {
+	label := formatHookLabel(phase, hook)
+	if prefix != "" {
+		label = prefix + " " + label
+	}
+	reason := "hook failed"
+	switch {
+	case errors.Is(cause, context.Canceled):
+		reason = "canceled"
+	case errors.Is(cause, context.DeadlineExceeded):
+		reason = "timed out"
+	}
+	return &hookError{
+		msg:   fmt.Sprintf("%s: %s", label, reason),
+		cause: cause,
+	}
+}
+
 func (s *Service) runHookPrepare(phase HookPhase, hook Hook) (err error) {
 	defer func() {
 		if recover() != nil {
@@ -194,7 +225,7 @@ func (s *Service) runHookPrepare(phase HookPhase, hook Hook) (err error) {
 		}
 	}()
 	if err = hook.Prepare(s.ctx, s.cfg.DryRun); err != nil {
-		return fmt.Errorf("prepare %s: %w", formatHookLabel(phase, hook), err)
+		return wrapHookError("prepare", phase, hook, err)
 	}
 	return nil
 }
@@ -281,10 +312,13 @@ func (s *Service) runNormalHooks(
 	}
 	for _, hook := range hooks {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("%s: %w", formatHookLabel(phase, hook), err)
+			return wrapHookError("", phase, hook, err)
 		}
 		if err := s.invokeHook(ctx, phase, direction, hook, sharedDB, planned, applied, current, nil, false); err != nil {
 			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return wrapHookError("", phase, hook, err)
 		}
 	}
 	return nil
@@ -369,7 +403,7 @@ func (s *Service) invokeHook(
 	}
 	if err = hook.Run(ctx, event); err != nil {
 		failed = true
-		return fmt.Errorf("%s: %w", formatHookLabel(phase, hook), err)
+		return wrapHookError("", phase, hook, err)
 	}
 	return nil
 }

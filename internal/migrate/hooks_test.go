@@ -797,3 +797,123 @@ func TestHooksDryRunSkipsExecutionAndPrintsOrderedPlan(t *testing.T) {
 		t.Fatalf("dry-run output must not include error hooks: %s", got)
 	}
 }
+
+func TestNormalHookCancelReturningNilStillCancelsPhase(t *testing.T) {
+	t.Run("beforeUp", func(t *testing.T) {
+		db := openHookTestSQLite(t)
+		files := []source.Migration{{
+			Filename: "V1__init.sql",
+			Source:   migrationSQL("CREATE TABLE items (id INTEGER);", "DROP TABLE items;"),
+		}}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		errHookRan := false
+		svc := newSQLiteHookService(t, ctx, db, files, Hooks{
+			BeforeUp: []Hook{{
+				Name: "cancel-and-nil",
+				Run: func(context.Context, HookEvent) error {
+					cancel()
+					return nil
+				},
+			}},
+			AfterUpError: []Hook{{
+				Run: func(context.Context, HookEvent) error {
+					errHookRan = true
+					return nil
+				},
+			}},
+		}, false, nil)
+		if err := svc.Create(); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		err := svc.Up()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got: %v", err)
+		}
+		if errHookRan {
+			t.Fatal("afterUpError must not run when beforeUp cancels context")
+		}
+	})
+
+	t.Run("afterUp", func(t *testing.T) {
+		db := openHookTestSQLite(t)
+		files := []source.Migration{{
+			Filename: "V1__init.sql",
+			Source:   migrationSQL("CREATE TABLE items (id INTEGER);", "DROP TABLE items;"),
+		}}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		errHookRan := false
+		svc := newSQLiteHookService(t, ctx, db, files, Hooks{
+			AfterUp: []Hook{{
+				Name: "cancel-and-nil",
+				Run: func(context.Context, HookEvent) error {
+					cancel()
+					return nil
+				},
+			}},
+			AfterUpError: []Hook{{
+				Run: func(context.Context, HookEvent) error {
+					errHookRan = true
+					return nil
+				},
+			}},
+		}, false, nil)
+		if err := svc.Create(); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		err := svc.Up()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from afterUp, got: %v", err)
+		}
+		if errHookRan {
+			t.Fatal("afterUpError must not run when afterUp cancels context")
+		}
+	})
+}
+
+func TestHookErrorsAreSanitizedWhilePreservingUnwrap(t *testing.T) {
+	db := openHookTestSQLite(t)
+	files := []source.Migration{{
+		Filename: "V1__init.sql",
+		Source:   migrationSQL("CREATE TABLE items (id INTEGER);", "DROP TABLE items;"),
+	}}
+	setup := newSQLiteHookService(t, context.Background(), db, files, Hooks{}, false, nil)
+	if err := setup.Create(); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	const sensitive = "rejected-business-value-9981"
+	rawRunErr := errors.New("db constraint failed for " + sensitive)
+	runSvc := newSQLiteHookService(t, context.Background(), db, files, Hooks{
+		BeforeUp: []Hook{{
+			Name: "validate",
+			Run:  func(context.Context, HookEvent) error { return rawRunErr },
+		}},
+	}, false, nil)
+	err := runSvc.Up()
+	if !errors.Is(err, rawRunErr) {
+		t.Fatalf("expected errors.Is to match rawRunErr, got: %v", err)
+	}
+	if strings.Contains(err.Error(), sensitive) {
+		t.Fatalf("raw hook error leaked into Error(): %v", err)
+	}
+
+	rawPrepErr := errors.New("unreadable fixture " + sensitive)
+	prepSvc := newSQLiteHookService(t, context.Background(), db, files, Hooks{
+		BeforeUp: []Hook{{
+			Name:    "prep",
+			Prepare: func(context.Context, bool) error { return rawPrepErr },
+			Run:     func(context.Context, HookEvent) error { return nil },
+		}},
+	}, false, nil)
+	prepErr := prepSvc.Up()
+	if !errors.Is(prepErr, rawPrepErr) {
+		t.Fatalf("expected errors.Is to match rawPrepErr, got: %v", prepErr)
+	}
+	if strings.Contains(prepErr.Error(), sensitive) {
+		t.Fatalf("raw prepare error leaked into Error(): %v", prepErr)
+	}
+}
