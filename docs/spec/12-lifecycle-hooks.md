@@ -237,7 +237,6 @@ hooks:
   after_up_error:
     - name: alert-failure
       command: ["./scripts/alert.sh"]
-      pass_env: ["ALERT_WEBHOOK_URL"]
       timeout: 15s
 ```
 
@@ -250,8 +249,7 @@ hooks:
 
 - `sql`、`script`、`command` 三者严格互斥，且必须恰好指定其中一个。
 - `timeout` 若提供，必须为合法正数 duration（如 `"10s"`、`"1m"`）。
-- `working_dir` 与 `pass_env` 仅允许用于 `command` 类型。
-- `pass_env` 每项必须为非空合法环境变量名；拒绝 `MIGRATE_*` 保留前缀，且拒绝配置文件中已用于 `data_source_name` / `data_sources.*.data_source_name` 模板展开或 `ssh_tunnel` 凭据字段（`password_env`、`passphrase_env`、`proxy.password_env` 等）的变量名，防止数据库或 SSH 凭据透传进子进程。
+- `working_dir` 仅允许用于 `command` 类型。
 - `sql` / `script` 文件路径与 `command.working_dir` 若为相对路径，统一以**最终选中的配置文件所在目录**为基准解析（与 `ssh_tunnel` 相对路径规则一致）；配置展开与校验报错不得泄露本地绝对路径。
 
 ### 三种执行器实现契约
@@ -279,22 +277,19 @@ hooks:
   - **后代进程终止语义**：
     - Unix 平台（Linux / macOS 等）：使用独立进程组启动子进程（`SysProcAttr{Setpgid: true}`），并通过 `cmd.Cancel` 向整个进程组（`-pgid`）发送终止信号（配合有界 `WaitDelay` 强制收尾），避免 shell 或包装脚本派生的后台子进程残留并占住管道。
     - Windows 平台：通过进程树终止机制（如 Job Object `KILL_ON_JOB_CLOSE` 或等价进程树清理）并结合有界 `cmd.WaitDelay` 关闭残留输出管道。
-- **环境白名单与凭据隔离（禁止全量继承 `os.Environ()`）**：
-  - **默认不继承完整父进程环境**（避免父进程中的 `${DB_DSN}`、`SSH_PASSWORD`、`SSH_PASSPHRASE`、`SSH_PROXY_PASSWORD` 等凭据环境变量自动泄露给子进程）。
-  - 子进程环境按以下三层顺序构建：
-    1. **最小系统白名单**：仅透传运行外部程序必需的基础系统变量（Unix：`PATH`、`HOME`、`USER`、`LOGNAME`、`TMPDIR`、`TZ`、`LANG`、`LC_*`；Windows 额外保留 `SYSTEMROOT`、`COMSPEC`、`TEMP`、`TMP`、`PATHEXT`、`USERPROFILE`），同时仍过滤任何被配置引用的 DSN/SSH 凭据变量名。
-    2. **显式按需透传（`pass_env`）**：若用户需要向告警/通知等外部命令传入非数据库凭据变量（如 `ALERT_WEBHOOK_URL`），须在对应 `HookConfig.pass_env` 中显式列出变量名（已排除保留前缀及 DSN/SSH 凭据变量）。
-    3. **脱敏元信息注入（最高优先级，不可被覆盖）**：
-       - `MIGRATE_HOOK`（阶段名，如 `afterUpError`）
-       - `MIGRATE_DIRECTION`（`up` / `down`）
-       - `MIGRATE_DIALECT`
-       - `MIGRATE_SCHEMA`
-       - `MIGRATE_DATA_SOURCE`（多库模式为目标名，单库为空）
-       - `MIGRATE_VERSION`（Each 级或失败步骤的版本号，无则为空）
-       - `MIGRATE_FILENAME`（Each 级或失败步骤的文件名，无则为空）
-       - `MIGRATE_PLANNED_COUNT`、`MIGRATE_APPLIED_COUNT`
-       - `MIGRATE_CANCELED`（`"true"` / `"false"`）
-       - `MIGRATE_ERROR`（仅 Error Hook 非空，脱敏摘要）
+- **环境变量继承与元信息注入**：
+  - `command` Hook 属于由操作者显式配置的受信任本机命令（与 [07-script-migrations.md](07-script-migrations.md) 中“迁移脚本为受信任仓库代码”的信任边界一致）。子进程**完整继承父进程环境变量（`os.Environ()`），不做白名单裁剪或凭据过滤**，以不限制用户执行备份（如 `pg_dump`/`mysqldump`）、通知、代理或自定义工具；调用方自行控制父进程环境暴露范围。
+  - `migrate` 仅在继承环境之上追加/覆盖以下脱敏生命周期元信息变量，不额外主动合成注入 `MIGRATE_DSN` 或数据库/SSH 凭据变量：
+    - `MIGRATE_HOOK`（阶段名，如 `afterUpError`）
+    - `MIGRATE_DIRECTION`（`up` / `down`）
+    - `MIGRATE_DIALECT`
+    - `MIGRATE_SCHEMA`
+    - `MIGRATE_DATA_SOURCE`（多库模式为目标名，单库为空）
+    - `MIGRATE_VERSION`（Each 级或失败步骤的版本号，无则为空）
+    - `MIGRATE_FILENAME`（Each 级或失败步骤的文件名，无则为空）
+    - `MIGRATE_PLANNED_COUNT`、`MIGRATE_APPLIED_COUNT`
+    - `MIGRATE_CANCELED`（`"true"` / `"false"`）
+    - `MIGRATE_ERROR`（仅 Error Hook 非空，脱敏摘要）
 - 输出处理：子进程的 `stdout` 与 `stderr` 统一采集并写入 `Service` 绑定的 logger（CLI 下走 stderr，多库模式自动带 `[data_source=...]` 标签），严禁直接输出到 CLI 的 `stdout`，避免破坏 `--dry-run` 或结构化输出。
 
 ---
@@ -342,8 +337,8 @@ hooks:
 
 1. **PR0（规范收敛）**：本文件 `docs/spec/12-lifecycle-hooks.md` 及 `docs/migrate-harness-spec.md` 索引更新。
 2. **PR1（核心引擎 + Go Library API）**：`internal/migrate` 与根目录 `migrate.go` 实现 `HookPhase`、`DBExecutor`、`HookEvent`、`Hook`、`Hooks`、12 阶段状态机、历史表后置、延迟新连接与 `WithoutCancel` 机制、`--dry-run` 摘要及完整单测。
-3. **PR2（CLI 配置模型与校验）**：`internal/config` 补充 `hooks`（含 `pass_env` / 凭据变量校验）与 `error_hook_timeout` 的 YAML/JSON 解码、环境变量展开、路径基准解析、互斥/超时校验与多源展开单测。
-4. **PR3（CLI 执行器适配器与集成验证）**：实现 `sql` / `script` / `command` 适配器（含环境白名单、进程组终止与有界 `WaitDelay` 管道回收）并接入 `cmd/migrate` 单库与多库编排，补齐单测、SQLite/多库/testcontainers 集成测试与文档更新。
+3. **PR2（CLI 配置模型与校验）**：`internal/config` 补充 `hooks` 与 `error_hook_timeout` 的 YAML/JSON 解码、环境变量展开、路径基准解析、互斥/超时校验与多源展开单测。
+4. **PR3（CLI 执行器适配器与集成验证）**：实现 `sql` / `script` / `command` 适配器（含父环境完整继承 + `MIGRATE_*` 元信息注入、进程组终止与有界 `WaitDelay` 管道回收）并接入 `cmd/migrate` 单库与多库编排，补齐单测、SQLite/多库/testcontainers 集成测试与文档更新。
 
 ### 验收清单
 
@@ -354,5 +349,5 @@ hooks:
 - [ ] `afterUp` / `afterDown` 失败时命令返回错误，不回滚已提交版本，不触发 `after*Error`。
 - [ ] 步骤失败或 `s.ctx` 取消时，Error Hook 在原事务回滚后使用延迟新连接和 `WithoutCancel` 超时上下文执行；SSH 隧道断开或 DB 不可达时，不访问 DB 的本地/Go Error Hook 仍能正常执行，访问 DB 的 Error Hook 建连失败被 `errors.Join` 聚合并继续执行后续 Error Hook。
 - [ ] `--dry-run` 不执行任何 Hook，仅按序输出计划摘要。
-- [ ] CLI `sql` / `script`（dry-run 仅编译、多步骤独立 VM）/ `command`（最小环境白名单 + `pass_env` + DSN/SSH 凭据隔离、无隐式 shell、输出不污染 stdout、进程组终止 + 有界 `WaitDelay` 回收）全部有完整覆盖，含**子进程派生滞留后代进程持有 stdout/stderr 管道时的超时/取消回归测试**。
+- [ ] CLI `sql` / `script`（dry-run 仅编译、多步骤独立 VM）/ `command`（完整继承父环境 + 覆盖 `MIGRATE_*` 元信息、无隐式 shell、输出不污染 stdout、进程组终止 + 有界 `WaitDelay` 回收）全部有完整覆盖，含**子进程派生滞留后代进程持有 stdout/stderr 管道时的超时/取消回归测试**。
 - [ ] 多库并发路径通过 `go test -race`，全部改动通过五项 Merge Gates（`go test ./...`、`go test -tags=integration ./...`、`go vet ./...`、`go build ./...`、`go build ./cmd/migrate`）。
