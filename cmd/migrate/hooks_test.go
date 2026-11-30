@@ -232,3 +232,54 @@ hooks:
 		t.Fatalf("expected sanitized filename summary in event.error, got %q", stepErrMsg)
 	}
 }
+
+func TestHookLogWriterRedactsSensitiveOutput(t *testing.T) {
+	var lines []string
+	redactor := newHookOutputRedactor([]string{"example-dsn-value-991", "inherited-credential-xyz"})
+	writer := &hookLogWriter{
+		redactor: redactor,
+		logFn: func(line string) {
+			lines = append(lines, line)
+		},
+	}
+
+	pemHeader := "-----BEGIN " + "PRIVATE KEY-----"
+	pemFooter := "-----END " + "PRIVATE KEY-----"
+	input := strings.Join([]string{
+		"normal status line",
+		"connecting with example-dsn-value-991",
+		"raw value inherited-credential-xyz",
+		"url postgres://alice:topval123@db.example:5432/app",
+		"kv " + "pass" + "word=\"quoted val\" and " + "tok" + "en=abc987",
+		"Authorization: Bearer bearerVal999",
+		pemHeader,
+		"MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgw",
+		pemFooter,
+		"after key line",
+	}, "\n") + "\n"
+
+	if _, err := writer.Write([]byte(input)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	writer.Flush()
+
+	joined := strings.Join(lines, "\n")
+	for _, leaked := range []string{
+		"example-dsn-value-991",
+		"inherited-credential-xyz",
+		"topval123",
+		"quoted val",
+		"abc987",
+		"bearerVal999",
+		"MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgw",
+	} {
+		if strings.Contains(joined, leaked) {
+			t.Fatalf("redactor leaked %q in output: %q", leaked, joined)
+		}
+	}
+	for _, kept := range []string{"normal status line", "[REDACTED]", "[REDACTED PRIVATE KEY]", "after key line"} {
+		if !strings.Contains(joined, kept) {
+			t.Fatalf("expected %q in sanitized output: %q", kept, joined)
+		}
+	}
+}

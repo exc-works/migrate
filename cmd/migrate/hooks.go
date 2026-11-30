@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,20 +29,21 @@ const (
 	maxHookLogLineBytes     = 4096
 )
 
-func buildCLIHooks(cfg *config.HooksConfig, dialectName string, scriptOpts script.Options, log logger.Logger) migrate.Hooks {
+func buildCLIHooks(cfg *config.HooksConfig, dialectName string, scriptOpts script.Options, log logger.Logger, knownSecrets []string) migrate.Hooks {
 	if cfg == nil {
 		return migrate.Hooks{}
 	}
 	if log == nil {
 		log = logger.NoopLogger{}
 	}
+	redactor := newHookOutputRedactor(knownSecrets)
 	convert := func(phase migrate.HookPhase, items []config.HookConfig) []migrate.Hook {
 		if len(items) == 0 {
 			return nil
 		}
 		out := make([]migrate.Hook, 0, len(items))
 		for _, item := range items {
-			out = append(out, buildCLIHook(phase, item, dialectName, scriptOpts, log))
+			out = append(out, buildCLIHook(phase, item, dialectName, scriptOpts, log, redactor))
 		}
 		return out
 	}
@@ -60,14 +63,14 @@ func buildCLIHooks(cfg *config.HooksConfig, dialectName string, scriptOpts scrip
 	}
 }
 
-func buildCLIHook(phase migrate.HookPhase, item config.HookConfig, dialectName string, scriptOpts script.Options, log logger.Logger) migrate.Hook {
+func buildCLIHook(phase migrate.HookPhase, item config.HookConfig, dialectName string, scriptOpts script.Options, log logger.Logger, redactor *hookOutputRedactor) migrate.Hook {
 	switch item.Kind() {
 	case config.HookKindSQL:
 		return buildSQLHook(item)
 	case config.HookKindScript:
 		return buildScriptHook(item, dialectName, scriptOpts)
 	default:
-		return buildCommandHook(phase, item, log)
+		return buildCommandHook(phase, item, log, redactor)
 	}
 }
 
@@ -177,7 +180,7 @@ func buildScriptHook(item config.HookConfig, dialectName string, scriptOpts scri
 	}
 }
 
-func buildCommandHook(phase migrate.HookPhase, item config.HookConfig, log logger.Logger) migrate.Hook {
+func buildCommandHook(phase migrate.HookPhase, item config.HookConfig, log logger.Logger, redactor *hookOutputRedactor) migrate.Hook {
 	label := string(phase)
 	if strings.TrimSpace(item.Name) != "" {
 		label = label + ":" + strings.TrimSpace(item.Name)
@@ -212,11 +215,13 @@ func buildCommandHook(phase migrate.HookPhase, item config.HookConfig, log logge
 			cmd.Env = mergeHookEnv(os.Environ(), buildHookCommandEnv(event))
 
 			stdoutWriter := &hookLogWriter{
+				redactor: redactor,
 				logFn: func(line string) {
 					log.Infof("[hook=%q] %s", label, line)
 				},
 			}
 			stderrWriter := &hookLogWriter{
+				redactor: redactor,
 				logFn: func(line string) {
 					log.Warnf("[hook=%q] %s", label, line)
 				},
@@ -332,10 +337,108 @@ func sanitizeHookCause(event migrate.HookEvent) string {
 	return fmt.Sprintf("%s migration failed", event.Direction.String())
 }
 
+var (
+	urlCredentialPattern  = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
+	kvCredentialPattern   = regexp.MustCompile(`(?i)(\b(?:password|passwd|pwd|secret|token|passphrase|api[_-]?key|access[_-]?key|auth[_-]?token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;'"&]+)`)
+	bearerTokenPattern    = regexp.MustCompile(`(?i)(\b(?:authorization\s*:\s*)?bearer\s+)([^\s,;'"&]+)`)
+	secretEnvKeyPattern   = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|token|passphrase|private[_-]?key|api[_-]?key|access[_-]?key|dsn)`)
+	privateKeyBeginRegexp = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*` + `PRIVATE KEY-----`)
+	privateKeyEndRegexp   = regexp.MustCompile(`-----END [A-Z0-9 ]*` + `PRIVATE KEY-----`)
+)
+
+type hookOutputRedactor struct {
+	literals []string
+}
+
+func newHookOutputRedactor(knownSecrets []string) *hookOutputRedactor {
+	seen := make(map[string]struct{}, len(knownSecrets))
+	literals := make([]string, 0, len(knownSecrets))
+	for _, s := range knownSecrets {
+		if len(s) < 4 {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		literals = append(literals, s)
+	}
+	// Replace longest literals first so full DSNs are redacted before substrings.
+	sort.Slice(literals, func(i, j int) bool {
+		return len(literals[i]) > len(literals[j])
+	})
+	return &hookOutputRedactor{
+		literals: literals,
+	}
+}
+
+func (r *hookOutputRedactor) sanitizeLine(line string) string {
+	out := stripControlChars(line)
+	if r != nil {
+		for _, lit := range r.literals {
+			out = strings.ReplaceAll(out, lit, "[REDACTED]")
+		}
+	}
+	out = urlCredentialPattern.ReplaceAllString(out, "${1}[REDACTED]${3}")
+	out = kvCredentialPattern.ReplaceAllString(out, "${1}[REDACTED]")
+	out = bearerTokenPattern.ReplaceAllString(out, "${1}[REDACTED]")
+	return out
+}
+
+func stripControlChars(in string) string {
+	var b strings.Builder
+	b.Grow(len(in))
+	for _, r := range in {
+		if r == '\t' || (r >= 0x20 && r != 0x7f) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func collectHookRedactionSecrets(c *config.FileConfig) []string {
+	if c == nil {
+		return nil
+	}
+	secrets := make([]string, 0, 4)
+	if c.DataSourceName != "" {
+		secrets = append(secrets, c.DataSourceName)
+	}
+	if c.SSHTunnel != nil {
+		for _, envName := range []string{
+			c.SSHTunnel.Auth.PasswordEnv,
+			c.SSHTunnel.Auth.PassphraseEnv,
+		} {
+			if envName != "" {
+				if val := os.Getenv(envName); val != "" {
+					secrets = append(secrets, val)
+				}
+			}
+		}
+		if c.SSHTunnel.Proxy != nil && c.SSHTunnel.Proxy.PasswordEnv != "" {
+			if val := os.Getenv(c.SSHTunnel.Proxy.PasswordEnv); val != "" {
+				secrets = append(secrets, val)
+			}
+		}
+	}
+	for _, entry := range os.Environ() {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok || len(val) < 6 {
+			continue
+		}
+		if secretEnvKeyPattern.MatchString(key) {
+			secrets = append(secrets, val)
+		}
+	}
+	return secrets
+}
+
 type hookLogWriter struct {
-	mu    sync.Mutex
-	buf   bytes.Buffer
-	logFn func(string)
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	redactor     *hookOutputRedactor
+	inPrivateKey bool
+	logFn        func(string)
 }
 
 func (w *hookLogWriter) Write(p []byte) (int, error) {
@@ -369,9 +472,23 @@ func (w *hookLogWriter) writeChunkLocked(chunk []byte) {
 func (w *hookLogWriter) emitLocked() {
 	line := strings.TrimRight(w.buf.String(), "\r")
 	w.buf.Reset()
-	if line != "" && w.logFn != nil {
-		w.logFn(line)
+	if line == "" || w.logFn == nil {
+		return
 	}
+	if privateKeyBeginRegexp.MatchString(line) {
+		if !privateKeyEndRegexp.MatchString(line) {
+			w.inPrivateKey = true
+		}
+		w.logFn("[REDACTED PRIVATE KEY]")
+		return
+	}
+	if w.inPrivateKey {
+		if privateKeyEndRegexp.MatchString(line) {
+			w.inPrivateKey = false
+		}
+		return
+	}
+	w.logFn(w.redactor.sanitizeLine(line))
 }
 
 func (w *hookLogWriter) Flush() {

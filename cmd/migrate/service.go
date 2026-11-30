@@ -105,7 +105,7 @@ func newTargetCommandService(ctx context.Context, c *config.FileConfig, dataSour
 		},
 		DryRunOutput:     plan,
 		ScriptOptions:    options,
-		Hooks:            buildCLIHooks(c.Hooks, d.Name(), options, svcLogger),
+		Hooks:            buildCLIHooks(c.Hooks, d.Name(), options, svcLogger, collectHookRedactionSecrets(c)),
 		ErrorHookTimeout: errorHookTimeout,
 	})
 	if err != nil {

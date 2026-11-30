@@ -211,3 +211,43 @@ data_sources:
 		}
 	}
 }
+
+func TestCLICommandHookRedactsInheritedCredentialInLogs(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "redact.db")
+	t.Setenv("MY_BACKUP_API_TOKEN", "opaque-val-88421")
+
+	writeCLIFile(t, filepath.Join(dir, "migrations", "V1__init.sql"), `-- +migrate Up
+CREATE TABLE items (id INTEGER);
+-- +migrate Down
+DROP TABLE items;
+`, 0o644)
+
+	cfgPath := filepath.Join(dir, "migration_config.yml")
+	writeCLIFile(t, cfgPath, `dialect: sqlite
+data_source_name: `+dbPath+`
+migration_source: migrations
+schema_name: migration_schema
+hooks:
+  after_up:
+    - name: noisy-hook
+      command: ["sh", "-c", "echo \"ok $MY_BACKUP_API_TOKEN\" && echo \"postgres://u:myval77@host/db\" >&2"]
+`, 0o644)
+
+	if _, _, err := runCLICommand(context.Background(), "-w", dir, "create"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	stdout, stderr, err := runCLICommand(context.Background(), "-w", dir, "up")
+	if err != nil {
+		t.Fatalf("up failed: %v", err)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("expected empty stdout, got %q", stdout)
+	}
+	if strings.Contains(stderr, "opaque-val-88421") || strings.Contains(stderr, "myval77") {
+		t.Fatalf("command hook leaked credentials into stderr logs: %q", stderr)
+	}
+	if !strings.Contains(stderr, "[REDACTED]") {
+		t.Fatalf("expected redaction marker in stderr logs: %q", stderr)
+	}
+}
