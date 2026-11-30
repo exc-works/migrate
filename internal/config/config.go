@@ -10,21 +10,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/exc-works/migrate/internal/dialect"
+	godefault "github.com/exc-works/go-default"
 	"github.com/exc-works/migrate/internal/tunnel"
+	"github.com/go-playground/validator/v10"
 )
+
+var configValidator = validator.New(validator.WithRequiredStructEnabled())
 
 // FileConfig is the YAML or JSON configuration for a migration project.
 type FileConfig struct {
-	DataSources       map[string]DataSourceConfig `json:"data_sources,omitempty" yaml:"data_sources,omitempty"`
+	DataSources       map[string]DataSourceConfig `json:"data_sources,omitempty" yaml:"data_sources,omitempty" validate:"omitnil,min=1"`
 	SSHTunnel         *tunnel.Options             `json:"ssh_tunnel,omitempty" yaml:"ssh_tunnel,omitempty"`
-	SchemaName        string                      `json:"schema_name" yaml:"schema_name"`
-	Dialect           string                      `json:"dialect" yaml:"dialect"`
+	SchemaName        string                      `json:"schema_name" yaml:"schema_name" default:"migration_schema"`
+	Dialect           string                      `json:"dialect" yaml:"dialect" default:"postgres"`
 	DataSourceName    string                      `json:"data_source_name,omitempty" yaml:"data_source_name,omitempty"`
 	WorkingDirectory  string                      `json:"working_directory" yaml:"working_directory"`
 	MigrateOutOfOrder bool                        `json:"migrate_out_of_order" yaml:"migrate_out_of_order"`
-	LoggerLevel       string                      `json:"logger_level" yaml:"logger_level"`
-	MigrationSource   string                      `json:"migration_source" yaml:"migration_source"`
+	LoggerLevel       string                      `json:"logger_level" yaml:"logger_level" default:"info"`
+	MigrationSource   string                      `json:"migration_source" yaml:"migration_source" default:"migrations"`
 	ScriptTimeout     time.Duration               `json:"-" yaml:"-" mapstructure:"script_timeout"`
 	ScriptMaxRows     int                         `json:"script_max_rows,omitempty" yaml:"script_max_rows,omitempty"`
 	ScriptMaxBytes    int64                       `json:"script_max_bytes,omitempty" yaml:"script_max_bytes,omitempty"`
@@ -49,7 +52,7 @@ func Read(path, workingDir string) (*FileConfig, error) {
 		if cfg.DataSourceName != "" {
 			return nil, errors.New("data_source_name and data_sources are mutually exclusive")
 		}
-		if len(cfg.DataSources) == 0 {
+		if err := configValidator.StructPartial(cfg, "DataSources"); err != nil {
 			return nil, errors.New("data_sources must not be empty")
 		}
 		for _, target := range cfg.Targets() {
@@ -90,7 +93,9 @@ func readProject(path, workingDir string, expandTimeoutEnv bool) (*FileConfig, s
 	if workingDir != "" {
 		cfg.WorkingDirectory = workingDir
 	}
-	applyDefaults(&cfg)
+	if err := godefault.Struct(&cfg); err != nil {
+		return nil, "", fmt.Errorf("apply configuration defaults: %w", err)
+	}
 	if _, err := cfg.ScriptOptions(); err != nil {
 		return nil, "", err
 	}
@@ -168,21 +173,6 @@ func jsonErrorLocation(content []byte, offset int64) (int, int) {
 	return line, column
 }
 
-func applyDefaults(cfg *FileConfig) {
-	if cfg.SchemaName == "" {
-		cfg.SchemaName = "migration_schema"
-	}
-	if cfg.Dialect == "" {
-		cfg.Dialect = dialect.NamePostgres
-	}
-	if cfg.LoggerLevel == "" {
-		cfg.LoggerLevel = "info"
-	}
-	if cfg.MigrationSource == "" {
-		cfg.MigrationSource = "migrations"
-	}
-}
-
 var envPattern = regexp.MustCompile(`\$\{([^:}]+)(?::([^}]*))?\}`)
 
 func ReplaceEnvVar(in string) (string, error) {
@@ -210,12 +200,11 @@ func ReplaceEnvVar(in string) (string, error) {
 }
 
 func DefaultTemplate() FileConfig {
-	return FileConfig{
-		SchemaName:        "migration_schema",
-		Dialect:           dialect.NamePostgres,
-		DataSourceName:    "host=127.0.0.1 port=5432 user=${DB_USER:postgres} password=${DB_PASSWORD:change_me} dbname=${DB_NAME:postgres} sslmode=disable",
-		MigrateOutOfOrder: false,
-		LoggerLevel:       "info",
-		MigrationSource:   "migrations",
+	cfg := FileConfig{
+		DataSourceName: "host=127.0.0.1 port=5432 user=${DB_USER:postgres} password=${DB_PASSWORD:change_me} dbname=${DB_NAME:postgres} sslmode=disable",
 	}
+	if err := godefault.Struct(&cfg); err != nil {
+		panic(err)
+	}
+	return cfg
 }

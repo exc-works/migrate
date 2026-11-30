@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/exc-works/migrate/internal/dialect"
 	"github.com/exc-works/migrate/internal/tunnel"
 	"go.yaml.in/yaml/v3"
 )
@@ -29,6 +30,10 @@ func TestConfigurationDiscovery(t *testing.T) {
 		cfg, err := Read("", dir)
 		if err != nil || cfg.DataSourceName != want || cfg.WorkingDirectory != dir {
 			t.Fatalf("discovery: cfg=%+v err=%v, want %s", cfg, err, want)
+		}
+		if cfg.SchemaName != "migration_schema" || cfg.Dialect != dialect.NamePostgres ||
+			cfg.LoggerLevel != "info" || cfg.MigrationSource != "migrations" {
+			t.Fatal("discovered configuration is missing project defaults")
 		}
 	}
 	check("json")
