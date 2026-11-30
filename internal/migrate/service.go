@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -417,16 +418,35 @@ func (s *Service) withTx(fn func(runner execContextRunner) error) (err error) {
 	if s.cfg.Dialect != nil && s.cfg.Dialect.Name() == dialect.NameClickHouse {
 		return fn(s.cfg.DB)
 	}
-	tx, err := s.cfg.DB.BeginTx(s.ctx, nil)
+	conn, tx, err := s.beginTx()
 	if err != nil {
 		return err
 	}
+	// Closing the dedicated connection waits for the driver operation if
+	// database/sql started rolling back the transaction on cancellation.
+	defer conn.Close()
 	committed := false
 	defer func() {
-		if !committed {
-			if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-				err = errors.Join(err, fmt.Errorf("rollback failed: %w", rbErr))
+		if committed {
+			return
+		}
+		rbErr := tx.Rollback()
+		if errors.Is(rbErr, sql.ErrTxDone) {
+			if s.ctx.Err() != nil {
+				// Match database/sql's reuse rule for background rollback.
+				// Close waits for rollback and validates the connection on return.
+				_ = conn.Raw(func(raw any) error {
+					_, canReset := raw.(driver.SessionResetter)
+					_, canValidate := raw.(driver.Validator)
+					if !canReset || !canValidate {
+						return driver.ErrBadConn
+					}
+					return nil
+				})
 			}
+		} else if rbErr != nil {
+			err = errors.Join(err, fmt.Errorf("rollback failed: %w", rbErr))
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
 	if err = fn(tx); err != nil {
@@ -437,6 +457,27 @@ func (s *Service) withTx(fn func(runner execContextRunner) error) (err error) {
 	}
 	committed = true
 	return nil
+}
+
+func (s *Service) beginTx() (*sql.Conn, *sql.Tx, error) {
+	// Preserve DB.BeginTx's retries for bad connections during BEGIN.
+	var beginErr error
+	for range 3 {
+		conn, err := s.cfg.DB.Conn(s.ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		tx, err := conn.BeginTx(s.ctx, nil)
+		if err == nil {
+			return conn, tx, nil
+		}
+		_ = conn.Close()
+		if !errors.Is(err, driver.ErrBadConn) {
+			return nil, nil, err
+		}
+		beginErr = err
+	}
+	return nil, nil, beginErr
 }
 
 func (s *Service) loadMigrations(parseUp, parseDown bool) ([]Migration, error) {

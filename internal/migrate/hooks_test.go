@@ -937,6 +937,40 @@ func TestHookErrorsAreSanitizedWhilePreservingUnwrap(t *testing.T) {
 	}
 }
 
+func TestHookOutputRedactsAbsolutePaths(t *testing.T) {
+	unixPath := strings.Join([]string{"", "local workspace", "audit.sql"}, "/")
+	windowsPath := strings.Join([]string{"C:", "local workspace", "audit.sql"}, string('\\'))
+	uncPath := strings.Join([]string{"", "", "host", "local workspace", "audit.sql"}, string('\\'))
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "Unix", path: unixPath},
+		{name: "Windows drive", path: windowsPath},
+		{name: "Windows UNC", path: uncPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hook := Hook{
+				Name:        tc.path,
+				Description: "sql: \"" + tc.path + "\"",
+			}
+			for _, got := range []string{
+				wrapHookError("", HookBeforeUp, hook, errors.New("synthetic failure")).Error(),
+				formatDryRunHookLine(HookBeforeUp, hook),
+			} {
+				if strings.Contains(got, "local workspace") || !strings.Contains(got, "[redacted]") {
+					t.Errorf("expected redacted hook metadata, got %q", got)
+				}
+			}
+		})
+	}
+
+	hook := Hook{Name: "validate", Description: "sql: hooks/audit.sql"}
+	if got := formatDryRunHookLine(HookBeforeUp, hook); !strings.Contains(got, "validate (sql: hooks/audit.sql)") {
+		t.Errorf("expected safe name and relative path, got %q", got)
+	}
+}
+
 func TestCanceledHookDiscardsLazyConnection(t *testing.T) {
 	db := openHookTestSQLite(t)
 	files := []source.Migration{{
