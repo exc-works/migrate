@@ -124,24 +124,6 @@ func TestHooksConfigValidationErrors(t *testing.T) {
 			wantSub: "error_hook_timeout",
 		},
 		{
-			name: "unknown phase key",
-			yaml: `data_source_name: dsn
-hooks:
-  before_upp:
-    - sql: a.sql
-`,
-			wantSub: "invalid YAML configuration at line 3",
-		},
-		{
-			name: "unknown hook field",
-			yaml: `data_source_name: dsn
-hooks:
-  before_up:
-    - cmd: ["echo"]
-`,
-			wantSub: "invalid YAML configuration at line 4",
-		},
-		{
 			name: "none of sql script command",
 			yaml: `data_source_name: dsn
 hooks:
@@ -332,38 +314,33 @@ hooks:
 	}
 }
 
-func TestHooksConfigJSONRejectsUnknownDuplicateAndSanitizesPath(t *testing.T) {
+func TestHooksConfigJSONValidationErrors(t *testing.T) {
 	cases := []struct {
 		name    string
 		json    string
 		wantSub string
 	}{
 		{
-			name:    "unknown phase",
-			json:    `{"data_source_name":"dsn","hooks":{"before_upp":[{"sql":"a.sql"}]}}`,
-			wantSub: "unknown key",
+			name:    "invalid error hook timeout",
+			json:    `{"data_source_name":"dsn","error_hook_timeout":"0s"}`,
+			wantSub: "error_hook_timeout must be a positive duration",
 		},
 		{
-			name:    "unknown hook field",
-			json:    `{"data_source_name":"dsn","hooks":{"before_up":[{"cmd":["echo"]}]}}`,
-			wantSub: "unknown key",
+			name:    "mutually exclusive hook kinds",
+			json:    `{"data_source_name":"dsn","hooks":{"before_up":[{"sql":"a.sql","script":"b.ts"}]}}`,
+			wantSub: "exactly one",
 		},
 		{
-			name:    "duplicate phase key",
-			json:    `{"data_source_name":"dsn","hooks":{"before_up":[{"sql":"a.sql"}],"before_up":[{"sql":"b.sql"}]}}`,
-			wantSub: "duplicate key",
-		},
-		{
-			name:    "duplicate hook field",
-			json:    `{"data_source_name":"dsn","hooks":{"before_up":[{"sql":"first.sql","sql":"second.sql"}]}}`,
-			wantSub: "duplicate key",
+			name:    "invalid per-hook timeout",
+			json:    `{"data_source_name":"dsn","hooks":{"before_up":[{"sql":"a.sql","timeout":"0s"}]}}`,
+			wantSub: "hook before_up[0]: timeout must be a positive duration",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			p := writeConfigTestFile(t, dir, "config.json", tc.json)
+			p := writeConfigTestFile(t, dir, DefaultJSONFilename, tc.json)
 			_, err := Read(p, "")
 			if err == nil {
 				t.Fatalf("expected error containing %q, got nil", tc.wantSub)

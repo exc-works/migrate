@@ -211,7 +211,7 @@ type Hooks struct {
 
 ### 配置文件格式（YAML & JSON）
 
-在 `FileConfig` 中新增可选的 `error_hook_timeout` 与 `hooks`，YAML 与 JSON 使用一致的字段名，沿用现有严格解码（拒绝重复 key、多文档、未知语法）与 `${ENV:default}` 环境变量展开规则：
+在 `FileConfig` 中新增可选的 `error_hook_timeout` 与 `hooks`。YAML 与 JSON 使用一致的字段名，沿用各自的配置解码行为和现有的 `${ENV:default}` 环境变量展开规则。Hook 规则在解码后校验。
 
 ```yaml
 dialect: postgres
