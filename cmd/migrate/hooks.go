@@ -80,7 +80,7 @@ func buildSQLHook(item config.HookConfig) migrate.Hook {
 
 	return migrate.Hook{
 		Name:        item.Name,
-		Description: "sql: " + item.SQL,
+		Description: "sql: " + safeHookDisplayPath(item.SQL),
 		Prepare: func(ctx context.Context, dryRun bool) error {
 			content, err := os.ReadFile(item.ResolvedPath)
 			if err != nil {
@@ -127,7 +127,7 @@ func buildScriptHook(item config.HookConfig, dialectName string, scriptOpts scri
 
 	return migrate.Hook{
 		Name:        item.Name,
-		Description: "script: " + item.Script,
+		Description: "script: " + safeHookDisplayPath(item.Script),
 		Prepare: func(ctx context.Context, dryRun bool) error {
 			if !script.SupportedDialect(dialectName) {
 				return errors.New("script hook dialect is unsupported")
@@ -319,6 +319,17 @@ func mergeHookEnv(base []string, overlay map[string]string) []string {
 		out = append(out, fmt.Sprintf("%s=%s", key, overlay[key]))
 	}
 	return out
+}
+
+func safeHookDisplayPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "~") || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\`) {
+		return filepath.Base(trimmed)
+	}
+	return filepath.ToSlash(filepath.Clean(trimmed))
 }
 
 func sanitizeHookCause(event migrate.HookEvent) string {

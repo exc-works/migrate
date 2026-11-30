@@ -283,3 +283,51 @@ func TestHookLogWriterRedactsSensitiveOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIHooksDryRunRedactsAbsoluteHookPaths(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "abs.db")
+	sqlPath := filepath.Join(dir, "hooks", "init_hook.sql")
+	scriptPath := filepath.Join(dir, "hooks", "check_hook.ts")
+
+	writeCLIFile(t, filepath.Join(dir, "migrations", "V1__init.sql"), `-- +migrate Up
+CREATE TABLE items (id INTEGER);
+-- +migrate Down
+DROP TABLE items;
+`, 0o644)
+	writeCLIFile(t, sqlPath, "SELECT 1;\n", 0o644)
+	writeCLIFile(t, scriptPath, "export function run(db, event) {}\n", 0o644)
+
+	cfgPath := filepath.Join(dir, "migration_config.yml")
+	writeCLIFile(t, cfgPath, `dialect: sqlite
+data_source_name: `+dbPath+`
+migration_source: migrations
+schema_name: migration_schema
+hooks:
+  before_up:
+    - name: abs-sql
+      sql: `+sqlPath+`
+  after_up:
+    - name: abs-script
+      script: `+scriptPath+`
+`, 0o644)
+
+	if _, _, err := runCLICommand(context.Background(), "-w", dir, "create"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	dryOut, _, err := runCLICommand(context.Background(), "-w", dir, "up", "--dry-run")
+	if err != nil {
+		t.Fatalf("up --dry-run: %v", err)
+	}
+	if strings.Contains(dryOut, dir) {
+		t.Fatalf("dry-run leaked absolute hook path: %q", dryOut)
+	}
+	for _, want := range []string{
+		"-- hook beforeUp: abs-sql (sql: init_hook.sql) (not executed)",
+		"-- hook afterUp: abs-script (script: check_hook.ts) (not executed)",
+	} {
+		if !strings.Contains(dryOut, want) {
+			t.Fatalf("expected %q in dry-run output: %q", want, dryOut)
+		}
+	}
+}
