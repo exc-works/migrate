@@ -210,6 +210,44 @@ migrate status --output json
 每个实际数据库只配置一次；不要同时启动多个命令修改同一个数据库。
 执行期间保持迁移文件与脚本依赖不变。失败后先检查该库的数据和历史，再决定是否重试。
 
+## 配置生命周期 Hooks {#lifecycle-hooks}
+
+在 YAML 或 JSON 配置的顶层添加 `hooks`，可以在迁移前后执行检查或发送通知。下面以 YAML 配置为例。
+
+```yaml
+hooks:
+  before_up:
+    - name: check database
+      sql: hooks/check.sql
+      timeout: 5s
+```
+
+在配置文件所在目录创建 `hooks/check.sql`，写入 `SELECT 1;`，再预览并执行待应用的迁移。
+
+```sh
+migrate up --dry-run
+migrate up
+```
+
+`--dry-run` 会列出正常执行路径上的 Hook，预览期间不会运行它们。使用 `data_sources` 时，每个数据库独立执行同一组 Hook。
+
+同一阶段的 Hook 按配置顺序执行。
+
+| 范围 | `up` | `down` |
+| --- | --- | --- |
+| 整次迁移 | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
+| 单个迁移步骤 | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
+
+- `sql` 执行独立的 `.sql` 文件，语句以分号结尾。
+- `script` 执行导出同步函数 `run(db, event)` 的 JS、TS 或 MJS 文件。`event` 为只读对象。
+- `command` 接受参数数组，例如 `["./scripts/notify.sh", "up"]`。命令继承调用方环境，可以用 `working_dir` 指定工作目录。
+
+SQL 和脚本的相对路径，以及命令的 `working_dir`，都以配置文件所在目录为基准。每条 Hook 选择一种执行方式。`timeout` 可设置单条 Hook 的时限，例如 `5s`。`error_hook_timeout` 限制每个错误阶段的总时长，默认 `30s`。
+
+事务内迁移步骤前后的 SQL 和脚本 Hook 与该步骤共用事务。错误 Hook 在清理完成后运行。外部命令自行连接数据库时使用独立会话。整次运行的 `after_up` 或 `after_down` 失败时，迁移步骤已经提交。
+
+Go 调用方可以通过 `migrate.Config.Hooks` 注册回调，并通过 `migrate.HookEvent.DB` 操作数据库。
+
 ## 工作目录与相对路径
 
 ```sh

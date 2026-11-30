@@ -173,6 +173,44 @@ migrate status --output json
 
 共通の `ssh_tunnel` を最上位に設定できます。接続ごとに指定した SSH オブジェクトは共通設定全体を置き換えます。未指定や `null` は共通設定を継承します。[SSH](./ssh-tunnels)も参照してください。同じ実データベースを重複登録せず、同時に別の移行コマンドを実行しないでください。実行中はファイルと依存パッケージを変更せず、失敗時はデータと履歴を確認してから再試行します。
 
+## ライフサイクルフックを設定する {#lifecycle-hooks}
+
+YAML または JSON 設定の最上位に `hooks` を追加すると、マイグレーションの前後に確認や通知を実行できます。次は YAML の例です。
+
+```yaml
+hooks:
+  before_up:
+    - name: check database
+      sql: hooks/check.sql
+      timeout: 5s
+```
+
+設定ファイルのあるディレクトリに `hooks/check.sql` を作成して `SELECT 1;` を記述します。次に保留中のマイグレーションをプレビューして適用します。
+
+```sh
+migrate up --dry-run
+migrate up
+```
+
+`--dry-run` は正常に進んだ場合のフックを表示します。フックは実行しません。`data_sources` を使う場合、各データベースが個別にフックを実行します。
+
+同じフェーズのフックは設定に記載した順序で実行されます。
+
+| 範囲 | `up` | `down` |
+| --- | --- | --- |
+| 実行全体 | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
+| マイグレーションごと | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
+
+- `sql` は独立した `.sql` ファイルを実行します。文はセミコロンで終えます。
+- `script` は同期関数 `run(db, event)` をエクスポートする JS、TS、MJS ファイルを実行します。`event` は読み取り専用です。
+- `command` には `["./scripts/notify.sh", "up"]` のように引数の配列を指定します。親プロセスの環境を継承し、`working_dir` で作業ディレクトリを設定できます。
+
+SQL とスクリプトの相対パス、およびコマンドの `working_dir` は設定ファイルのディレクトリが基準です。フックごとに実行方法を一つ選びます。`timeout`（例 `5s`）で個別の時間を制限できます。各エラーフェーズ全体は `error_hook_timeout` で制限され、既定値は `30s` です。
+
+トランザクション内で実行されるステップの前後に置く SQL とスクリプトのフックは、そのトランザクションを共有します。エラーフックはクリーンアップ後に実行されます。外部コマンドが DB に接続する場合は別のセッションを使います。実行全体の `after_up` や `after_down` が失敗した時点では、ステップはコミット済みです。
+
+Go からは `migrate.Config.Hooks` にコールバックを登録し、`migrate.HookEvent.DB` でデータベースを操作できます。
+
 ## 作業ディレクトリ
 
 ```sh

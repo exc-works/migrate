@@ -217,6 +217,44 @@ Configure each physical database once and run only one migration command against
 Keep migration files and script dependencies unchanged during execution.
 After a failure, inspect that database's data and history before retrying.
 
+## Run lifecycle hooks {#lifecycle-hooks}
+
+Add a top-level `hooks` section to your YAML or JSON configuration to run checks or notifications around migrations. This example uses YAML.
+
+```yaml
+hooks:
+  before_up:
+    - name: check database
+      sql: hooks/check.sql
+      timeout: 5s
+```
+
+Put `SELECT 1;` in `hooks/check.sql`, then preview and apply a pending migration.
+
+```sh
+migrate up --dry-run
+migrate up
+```
+
+`--dry-run` lists hooks on the success path without running them. With `data_sources`, each database runs the configured hooks independently.
+
+Hooks in the same phase run in configuration order.
+
+| Scope | `up` | `down` |
+| --- | --- | --- |
+| Entire run | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
+| Individual migration | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
+
+- `sql` runs a standalone `.sql` file. Use semicolon-terminated statements.
+- `script` runs a JS, TS, or MJS file that exports the synchronous function `run(db, event)`. The event is read-only.
+- `command` takes an argument array such as `["./scripts/notify.sh", "up"]`. The command inherits the environment. Use `working_dir` to set its working directory.
+
+Resolve relative SQL and script paths and `command`'s `working_dir` from the configuration file's directory. Each hook takes one executor. Set `timeout`, such as `5s`, to limit a hook. `error_hook_timeout` limits each error phase and defaults to `30s`.
+
+SQL and script hooks before or after a transactional step share its transaction. Error hooks run after cleanup. A command that connects to the database opens a separate session. A run-level `after_up` or `after_down` failure is reported after the migration steps have committed.
+
+Go callers can register callbacks through `migrate.Config.Hooks` and use `migrate.HookEvent.DB` for database operations.
+
 ## Working directory and relative paths
 
 ```sh
