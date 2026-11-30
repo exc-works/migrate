@@ -64,9 +64,8 @@ data_sources:
   路径仍以最终选中的配置文件目录为基准。new version 仅在没有候选配置时使用
   原有默认设置，不能忽略已存在配置的语法或校验错误。
 
-读取端复用仓库已有的 go.yaml.in/yaml/v3，将其固定版本提升为直接依赖。
-FileConfig、数据源配置和 tunnel.Options 等嵌套配置补齐与 JSON 同名的 yaml tag，
-两种格式解码到同一结构后共享默认值、环境变量替换、SSH 继承和业务校验。
+读取端通过 Viper 将 YAML 和 JSON 解码到同一份 FileConfig。配置映射保留数据源名称，
+两种格式共享默认值、环境变量替换、SSH 继承和业务校验。YAML 底层仍使用 go.yaml.in/yaml/v3。
 YAML 使用 Decoder 读取一个映射文档并确认后续 EOF，拒绝重复 key 和多文档，
 类型或语法错误只返回安全位置与摘要，不输出可能包含凭据的原始错误片段。
 纯 JSON 的错误定位和尾随文本检查保留。不要在 YAML 失败后再试 JSON 解析。

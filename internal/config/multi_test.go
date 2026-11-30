@@ -80,9 +80,9 @@ func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 			Proxy: &tunnel.ProxyOptions{Type: tunnel.ProxySOCKS5, Address: "proxy.example:1080"},
 		},
 		DataSources: map[string]DataSourceConfig{
-			"b": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
-			"a": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
-			"c": {DataSourceName: "override", SSHTunnel: &tunnel.Options{Host: "other.example", User: "other", Auth: tunnel.AuthOptions{Type: tunnel.AuthAgent}}},
+			"Shard.A": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
+			"shard.a": {DataSourceName: "${MIGRATE_MULTI_EXAMPLE_DSN}"},
+			"z":       {DataSourceName: "override", SSHTunnel: &tunnel.Options{Host: "other.example", User: "other", Auth: tunnel.AuthOptions{Type: tunnel.AuthAgent}}},
 		},
 		ScriptTimeout: "1m", ScriptMaxRows: 24, ScriptMaxBytes: 4096,
 	}
@@ -109,7 +109,7 @@ func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 		t.Fatal("YAML and JSON configurations differ")
 	}
 	targets := yamlConfig.Targets()
-	if len(targets) != 3 || targets[0].Name != "a" || targets[1].Name != "b" || targets[2].Name != "c" {
+	if len(targets) != 3 || targets[0].Name != "Shard.A" || targets[1].Name != "shard.a" || targets[2].Name != "z" {
 		t.Fatalf("target ordering: %+v", targets)
 	}
 	for _, target := range targets {

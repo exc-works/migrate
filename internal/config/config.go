@@ -31,7 +31,7 @@ type FileConfig struct {
 
 	// ErrorHookTimeout is the shared time limit for the hooks in an error phase.
 	// Zero lets the migration service use its default.
-	ErrorHookTimeout time.Duration `json:"-" yaml:"-"`
+	ErrorHookTimeout time.Duration `json:"-" yaml:"-" mapstructure:"error_hook_timeout"`
 	// Hooks configures the ordered lifecycle hooks for each migration target.
 	Hooks *HooksConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 }
@@ -83,11 +83,10 @@ func readProject(path, workingDir string, expandHookTimeoutEnv bool) (*FileConfi
 	if err != nil {
 		return nil, "", err
 	}
-	var document fileConfigDocument
-	if err := decodeConfig(resolvedPath, content, &document); err != nil {
+	var cfg FileConfig
+	if err := decodeConfig(resolvedPath, content, &cfg, expandHookTimeoutEnv); err != nil {
 		return nil, "", err
 	}
-	cfg := document.FileConfig
 	if workingDir != "" {
 		cfg.WorkingDirectory = workingDir
 	}
@@ -96,10 +95,6 @@ func readProject(path, workingDir string, expandHookTimeoutEnv bool) (*FileConfi
 		return nil, "", err
 	}
 	if err := validateHooksStructure(&cfg); err != nil {
-		return nil, "", err
-	}
-	cfg.ErrorHookTimeout, err = parseErrorHookTimeout(document.ErrorHookTimeoutText, expandHookTimeoutEnv)
-	if err != nil {
 		return nil, "", err
 	}
 	return &cfg, resolvedPath, nil

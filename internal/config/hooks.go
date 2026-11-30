@@ -171,27 +171,6 @@ func cloneHooks(hooks *HooksConfig) *HooksConfig {
 	}
 }
 
-func parseErrorHookTimeout(raw string, expandEnv bool) (time.Duration, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return 0, nil
-	}
-	if expandEnv {
-		expanded, err := ReplaceEnvVar(raw)
-		if err != nil {
-			return 0, errors.New("missing environment variable in error_hook_timeout configuration")
-		}
-		raw = strings.TrimSpace(expanded)
-	} else if envPattern.MatchString(raw) {
-		return 0, nil
-	}
-	duration, err := time.ParseDuration(raw)
-	if err != nil || duration <= 0 {
-		return 0, errors.New("error_hook_timeout must be a positive duration")
-	}
-	return duration, nil
-}
-
 // validateHooksStructure checks structural hook invariants that do not depend on
 // environment variable expansion so ReadProject fails fast on malformed configs.
 func validateHooksStructure(cfg *FileConfig) error {
