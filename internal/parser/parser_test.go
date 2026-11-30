@@ -67,3 +67,33 @@ func TestDirectionString(t *testing.T) {
 		t.Fatalf("expected %q, got %q", DirectionDownName, DirectionDown.String())
 	}
 }
+
+func TestSplitHookSQLStatements(t *testing.T) {
+	sqlText := `-- hook preamble comment
+INSERT INTO audit (msg) VALUES ('start');
+-- +migrate StatementBegin
+CREATE TRIGGER audit_trg AFTER INSERT ON items
+BEGIN
+  INSERT INTO audit (msg) VALUES ('row');
+END;
+-- +migrate StatementEnd
+-- trailing comment
+`
+	stmts, err := SplitHookSQLStatements(strings.NewReader(sqlText))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(stmts) != 2 {
+		t.Fatalf("expected 2 hook statements, got %d", len(stmts))
+	}
+
+	if _, err := SplitHookSQLStatements(strings.NewReader("-- +migrate Up\nSELECT 1;")); err == nil {
+		t.Fatal("expected error for Up directive in hook SQL")
+	}
+	if _, err := SplitHookSQLStatements(strings.NewReader("SELECT 1")); err == nil {
+		t.Fatal("expected error for missing semicolon in hook SQL")
+	}
+	if _, err := SplitHookSQLStatements(strings.NewReader("-- +migrate StatementBegin\nSELECT 1;")); err == nil {
+		t.Fatal("expected error for unclosed StatementBegin in hook SQL")
+	}
+}

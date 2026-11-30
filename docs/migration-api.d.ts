@@ -38,3 +38,31 @@ interface MigrationConfig {
 
 /** Synchronous return values are ignored. Promise results are unsupported. */
 type MigrationEntrypoint = (db: MigrationDB) => unknown;
+
+/** Read-only sanitized lifecycle metadata passed to hook scripts: export function run(db, event). */
+interface MigrationHookEvent {
+  readonly phase:
+    | "beforeUp"
+    | "beforeEachUp"
+    | "afterEachUp"
+    | "afterEachUpError"
+    | "afterUp"
+    | "afterUpError"
+    | "beforeDown"
+    | "beforeEachDown"
+    | "afterEachDown"
+    | "afterEachDownError"
+    | "afterDown"
+    | "afterDownError";
+  readonly direction: "up" | "down";
+  readonly dialect: MigrationDB["dialect"];
+  readonly schemaName: string;
+  readonly dataSource: string;
+  readonly version: string;
+  readonly filename: string;
+  readonly canceled: boolean;
+  readonly error: string;
+}
+
+/** Synchronous hook entrypoint: export function run(db, event). */
+type MigrationHookEntrypoint = (db: MigrationDB, event: MigrationHookEvent) => unknown;

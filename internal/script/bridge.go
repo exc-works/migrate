@@ -24,59 +24,65 @@ func (i *Invocation) Execute(ctx context.Context, db Database, dialect string) e
 		return errors.New("script database is required")
 	}
 	var failure error
+	err := i.Run(ctx, func(runCtx context.Context) any {
+		return i.newDatabaseBindings(runCtx, db, dialect, &failure)
+	})
+	return errors.Join(err, failure)
+}
+
+func (i *Invocation) newDatabaseBindings(runCtx context.Context, db Database, dialect string, failure *error) map[string]any {
 	remember := func(err error) error {
 		if _, recoverable := err.(databaseError); recoverable {
 			return err
 		}
-		if failure == nil {
-			failure = err
+		if *failure == nil {
+			*failure = err
 		}
-		return failure
+		return *failure
 	}
-	err := i.Run(ctx, func(runCtx context.Context) any {
-		return map[string]any{
-			"dialect": dialect,
-			"exec": func(query, params goja.Value) (any, error) {
-				if failure != nil {
-					return nil, failure
-				}
-				text, args, err := i.decodeCall(query, params)
-				if err != nil {
-					return nil, remember(err)
-				}
-				if err = runCtx.Err(); err != nil {
-					return nil, remember(err)
-				}
-				result, err := db.ExecContext(runCtx, text, args...)
-				if err != nil {
-					return nil, databaseError("database execution failed")
-				}
-				count, err := result.RowsAffected()
-				if err != nil {
-					return nil, databaseError("database affected-row count unavailable")
-				}
-				return map[string]any{"rowsAffected": strconv.FormatInt(count, 10)}, nil
-			},
-			"query": func(query, params goja.Value) (any, error) {
-				if failure != nil {
-					return nil, failure
-				}
-				text, args, err := i.decodeCall(query, params)
-				if err != nil {
-					return nil, remember(err)
-				}
-				if err = runCtx.Err(); err != nil {
-					return nil, remember(err)
-				}
-				rows, err := readRows(runCtx, db, text, args, i.program.options, dialect)
-				if err != nil {
-					return nil, remember(err)
-				}
-				return rows, nil
-			},
-		}
-	})
-	return errors.Join(err, failure)
+	return map[string]any{
+		"dialect": dialect,
+		"exec": func(query, params goja.Value) (any, error) {
+			if *failure != nil {
+				return nil, *failure
+			}
+			text, args, err := i.decodeCall(query, params)
+			if err != nil {
+				return nil, remember(err)
+			}
+			if err = runCtx.Err(); err != nil {
+				return nil, remember(err)
+			}
+			result, err := db.ExecContext(runCtx, text, args...)
+			if err != nil {
+				return nil, databaseError("database execution failed")
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return nil, databaseError("database affected-row count unavailable")
+			}
+			return map[string]any{
+				"rowsAffected": strconv.FormatInt(count, 10),
+			}, nil
+		},
+		"query": func(query, params goja.Value) (any, error) {
+			if *failure != nil {
+				return nil, *failure
+			}
+			text, args, err := i.decodeCall(query, params)
+			if err != nil {
+				return nil, remember(err)
+			}
+			if err = runCtx.Err(); err != nil {
+				return nil, remember(err)
+			}
+			rows, err := readRows(runCtx, db, text, args, i.program.options, dialect)
+			if err != nil {
+				return nil, remember(err)
+			}
+			return rows, nil
+		},
+	}
 }
 
 // databaseError contains only a public message, never a wrapped driver error:

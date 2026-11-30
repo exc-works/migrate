@@ -33,7 +33,15 @@ func newServiceFromConfigContext(ctx context.Context, c *config.FileConfig) (*mi
 // Each invocation owns its DB/transport. Writers and callbacks are supplied by
 // the caller so concurrent invocations never depend on Cobra's mutable state.
 func newCommandService(ctx context.Context, c *config.FileConfig, prompt tunnel.Prompt, hostKeyPrompt tunnel.HostKeyPrompt, logs, plan io.Writer) (svc *migrate.Service, cleanup func() error, err error) {
+	return newTargetCommandService(ctx, c, "", prompt, hostKeyPrompt, logs, plan)
+}
+
+func newTargetCommandService(ctx context.Context, c *config.FileConfig, dataSourceName string, prompt tunnel.Prompt, hostKeyPrompt tunnel.HostKeyPrompt, logs, plan io.Writer) (svc *migrate.Service, cleanup func() error, err error) {
 	options, err := c.ScriptOptions()
+	if err != nil {
+		return nil, nil, err
+	}
+	errorHookTimeout, err := c.ErrorHookTimeoutDuration()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,17 +92,21 @@ func newCommandService(ctx context.Context, c *config.FileConfig, prompt tunnel.
 		}
 		return nil, nil, err
 	}
+	svcLogger := logger.NewStd(c.LoggerLevel, logs)
 	svc, err = newMigrateService(ctx, migrate.Config{
 		Dialect:           d,
 		DB:                db,
-		Logger:            logger.NewStd(c.LoggerLevel, logs),
+		Logger:            svcLogger,
 		SchemaName:        c.SchemaName,
+		DataSourceName:    dataSourceName,
 		MigrateOutOfOrder: c.MigrateOutOfOrder,
 		MigrationSource: source.DirectorySource{
 			Directory: filepath.Join(c.WorkingDirectory, c.MigrationSource),
 		},
-		DryRunOutput:  plan,
-		ScriptOptions: options,
+		DryRunOutput:     plan,
+		ScriptOptions:    options,
+		Hooks:            buildCLIHooks(c.Hooks, d.Name(), options, svcLogger),
+		ErrorHookTimeout: errorHookTimeout,
 	})
 	if err != nil {
 		return nil, nil, err
