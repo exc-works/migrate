@@ -13,6 +13,7 @@ import (
 	"github.com/exc-works/migrate/internal/tunnel"
 )
 
+// FileConfig is the YAML or JSON configuration for a migration project.
 type FileConfig struct {
 	DataSources       map[string]DataSourceConfig `json:"data_sources,omitempty" yaml:"data_sources,omitempty"`
 	SSHTunnel         *tunnel.Options             `json:"ssh_tunnel,omitempty" yaml:"ssh_tunnel,omitempty"`
@@ -26,8 +27,11 @@ type FileConfig struct {
 	ScriptTimeout     string                      `json:"script_timeout,omitempty" yaml:"script_timeout,omitempty"`
 	ScriptMaxRows     int                         `json:"script_max_rows,omitempty" yaml:"script_max_rows,omitempty"`
 	ScriptMaxBytes    int64                       `json:"script_max_bytes,omitempty" yaml:"script_max_bytes,omitempty"`
-	ErrorHookTimeout  string                      `json:"error_hook_timeout,omitempty" yaml:"error_hook_timeout,omitempty"`
-	Hooks             *HooksConfig                `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+
+	// ErrorHookTimeout is the shared time limit for the hooks in an error phase.
+	ErrorHookTimeout string `json:"error_hook_timeout,omitempty" yaml:"error_hook_timeout,omitempty"`
+	// Hooks configures the ordered lifecycle hooks for each migration target.
+	Hooks *HooksConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 }
 
 func Read(path, workingDir string) (*FileConfig, error) {
