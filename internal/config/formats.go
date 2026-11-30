@@ -29,58 +29,41 @@ const (
 
 type fileConfigFields FileConfig
 
-// fileConfigDocument keeps the timeout as duration text in YAML and JSON.
+// fileConfigDocument holds the timeout text while decoding YAML or JSON.
 type fileConfigDocument struct {
 	fileConfigFields `yaml:",inline"`
-	ErrorHookTimeout string `json:"error_hook_timeout,omitempty" yaml:"error_hook_timeout,omitempty"`
-}
-
-func (cfg FileConfig) document() fileConfigDocument {
-	timeout := cfg.errorHookTimeoutExpression
-	if cfg.ErrorHookTimeout != 0 {
-		timeout = cfg.ErrorHookTimeout.String()
-	}
-	return fileConfigDocument{
-		fileConfigFields: fileConfigFields(cfg),
-		ErrorHookTimeout: timeout,
-	}
+	ErrorHookTimeout *string `json:"error_hook_timeout" yaml:"error_hook_timeout"`
 }
 
 func (doc fileConfigDocument) decode(cfg *FileConfig) error {
 	decoded := FileConfig(doc.fileConfigFields)
-	decoded.ErrorHookTimeout = 0
-	decoded.errorHookTimeoutExpression = ""
-	if raw := strings.TrimSpace(doc.ErrorHookTimeout); envPattern.MatchString(raw) {
-		decoded.errorHookTimeoutExpression = raw
-	} else if raw != "" {
-		duration, err := parseErrorHookTimeout(raw)
-		if err != nil {
-			return err
+	if doc.ErrorHookTimeout != nil {
+		decoded.ErrorHookTimeout = 0
+		decoded.errorHookTimeoutExpression = ""
+		if raw := strings.TrimSpace(*doc.ErrorHookTimeout); envPattern.MatchString(raw) {
+			decoded.errorHookTimeoutExpression = raw
+		} else if raw != "" {
+			duration, err := parseErrorHookTimeout(raw)
+			if err != nil {
+				return err
+			}
+			decoded.ErrorHookTimeout = duration
 		}
-		decoded.ErrorHookTimeout = duration
 	}
 	*cfg = decoded
 	return nil
 }
 
-func (cfg FileConfig) MarshalJSON() ([]byte, error) {
-	return json.Marshal(cfg.document())
-}
-
 func (cfg *FileConfig) UnmarshalJSON(data []byte) error {
-	doc := cfg.document()
+	doc := fileConfigDocument{fileConfigFields: fileConfigFields(*cfg)}
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return err
 	}
 	return doc.decode(cfg)
 }
 
-func (cfg FileConfig) MarshalYAML() (any, error) {
-	return cfg.document(), nil
-}
-
 func (cfg *FileConfig) UnmarshalYAML(node *yaml.Node) error {
-	doc := cfg.document()
+	doc := fileConfigDocument{fileConfigFields: fileConfigFields(*cfg)}
 	if err := node.Decode(&doc); err != nil {
 		return err
 	}
