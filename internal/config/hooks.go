@@ -27,7 +27,7 @@ type HookConfig struct {
 	// Script is the path to a JS, MJS, or TS file that exports run(db, event).
 	Script string `json:"script,omitempty" yaml:"script,omitempty"`
 	// Command lists the executable followed by its arguments, passed directly to the process.
-	Command []string `json:"command,omitempty" yaml:"command,omitempty"`
+	Command []string `json:"command,omitempty" yaml:"command,omitempty" validate:"omitnil,min=1"`
 	// Timeout is an optional positive Go duration for this hook.
 	Timeout string `json:"timeout,omitempty" yaml:"timeout,omitempty"`
 	// WorkingDir applies to command hooks and defaults to the config file's directory.
@@ -204,10 +204,8 @@ func validateHookItemStructure(phase string, idx int, item HookConfig) error {
 	if count != 1 {
 		return fmt.Errorf("hook %s[%d]: exactly one of sql, script, or command must be set", phase, idx)
 	}
-	if hasCommand {
-		if len(item.Command) == 0 || (!envPattern.MatchString(item.Command[0]) && strings.TrimSpace(item.Command[0]) == "") {
-			return fmt.Errorf("hook %s[%d]: command must contain a nonempty executable", phase, idx)
-		}
+	if hasCommand && (configValidator.StructPartial(item, "Command") != nil || strings.TrimSpace(item.Command[0]) == "") {
+		return fmt.Errorf("hook %s[%d]: command must contain a nonempty executable", phase, idx)
 	}
 	if !hasCommand && strings.TrimSpace(item.WorkingDir) != "" {
 		return fmt.Errorf("hook %s[%d]: working_dir is only allowed for command hooks", phase, idx)
