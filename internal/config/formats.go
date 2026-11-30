@@ -54,7 +54,7 @@ func readConfigFile(path, workingDir string) ([]byte, string, error) {
 	}
 }
 
-func decodeConfig(path string, content []byte, cfg *FileConfig, expandTimeoutEnv bool) error {
+func decodeConfig(path string, content []byte, cfg *FileConfig, expandEnv bool) error {
 	format := FormatJSON
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ExtensionYML, ExtensionYAML:
@@ -68,7 +68,10 @@ func decodeConfig(path string, content []byte, cfg *FileConfig, expandTimeoutEnv
 		}
 		return invalidYAML(err)
 	}
-	decodeHook := durationDecodeHook(expandTimeoutEnv)
+	decodeHook := mapstructure.ComposeDecodeHookFunc(
+		environmentDecodeHook(expandEnv),
+		durationDecodeHook(expandEnv),
+	)
 	decodeOptions := func(options *mapstructure.DecoderConfig) {
 		options.TagName = "mapstructure," + format
 		options.WeaklyTypedInput = false
@@ -90,9 +93,17 @@ func decodeConfig(path string, content []byte, cfg *FileConfig, expandTimeoutEnv
 	if errors.As(err, &fieldErr) {
 		switch fieldErr.Unwrap() {
 		case errInvalidDuration:
+			if hook, ok := strings.CutPrefix(fieldErr.Name(), "hooks."); ok {
+				return fmt.Errorf("hook %s: timeout %w", strings.TrimSuffix(hook, ".timeout"), errInvalidDuration)
+			}
 			return fmt.Errorf("%s %w", fieldErr.Name(), errInvalidDuration)
-		case errMissingDurationEnv:
-			return fmt.Errorf("%w in %s configuration", errMissingDurationEnv, fieldErr.Name())
+		case errMissingConfigEnv:
+			field := fieldErr.Name()
+			if field == "" {
+				return errMissingConfigEnv
+			}
+			// Map keys may be supplied by the user. Report only the field name.
+			return fmt.Errorf("%w in %s configuration", errMissingConfigEnv, field[strings.LastIndex(field, ".")+1:])
 		}
 	}
 	return fmt.Errorf("invalid %s configuration field types", strings.ToUpper(format))
@@ -110,43 +121,66 @@ func invalidYAML(err error) error {
 }
 
 var (
-	errInvalidDuration    = errors.New("must be a positive duration")
-	errMissingDurationEnv = errors.New("missing environment variable")
+	errInvalidDuration  = errors.New("must be a positive duration")
+	errMissingConfigEnv = errors.New("missing environment variable")
 )
 
-func durationDecodeHook(expandEnv bool) mapstructure.DecodeHookFunc {
-	durationType := reflect.TypeFor[time.Duration]()
-	parseDuration := mapstructure.StringToTimeDurationHookFunc()
-	expand := func(_, to reflect.Type, data any) (any, error) {
-		if to != durationType {
+// Expanded text retains its origin so an empty timeout expansion is invalid.
+type expandedEnvValue string
+
+// Data source names are map keys, and remain literal during value expansion.
+type dataSourceKey string
+
+func environmentDecodeHook(expandEnv bool) mapstructure.DecodeHookFuncType {
+	dataSourcesType := reflect.TypeFor[map[string]DataSourceConfig]()
+	return func(_, to reflect.Type, data any) (any, error) {
+		if !expandEnv {
 			return data, nil
 		}
+		if to == dataSourcesType {
+			if sources, ok := data.(map[string]any); ok {
+				values := make(map[dataSourceKey]any, len(sources))
+				for name, value := range sources {
+					values[dataSourceKey(name)] = value
+				}
+				return values, nil
+			}
+		}
 		raw, ok := data.(string)
-		if !ok {
-			return nil, errInvalidDuration
-		}
-		raw = strings.TrimSpace(raw)
-		if raw == "" || (!expandEnv && envPattern.MatchString(raw)) {
-			return time.Duration(0), nil
-		}
-		if !expandEnv {
-			return raw, nil
+		if !ok || !envPattern.MatchString(raw) {
+			return data, nil
 		}
 		expanded, err := ReplaceEnvVar(raw)
 		if err != nil {
-			return nil, errMissingDurationEnv
+			return nil, errMissingConfigEnv
 		}
-		return strings.TrimSpace(expanded), nil
+		return expandedEnvValue(expanded), nil
 	}
-	parse := func(from, to reflect.Value) (any, error) {
-		if to.Type() != durationType || from.Kind() != reflect.String {
+}
+
+func durationDecodeHook(expandEnv bool) mapstructure.DecodeHookFuncValue {
+	durationType := reflect.TypeFor[time.Duration]()
+	parseDuration := mapstructure.StringToTimeDurationHookFunc()
+	return func(from, to reflect.Value) (any, error) {
+		if to.Type() != durationType {
 			return from.Interface(), nil
 		}
-		value, err := mapstructure.DecodeHookExec(parseDuration, from, to)
+		var raw string
+		switch value := from.Interface().(type) {
+		case string:
+			if value == "" || (!expandEnv && envPattern.MatchString(value)) {
+				return time.Duration(0), nil
+			}
+			raw = value
+		case expandedEnvValue:
+			raw = string(value)
+		default:
+			return nil, errInvalidDuration
+		}
+		value, err := mapstructure.DecodeHookExec(parseDuration, reflect.ValueOf(strings.TrimSpace(raw)), to)
 		if err != nil || value.(time.Duration) <= 0 {
 			return nil, errInvalidDuration
 		}
 		return value, nil
 	}
-	return mapstructure.ComposeDecodeHookFunc(expand, parse)
 }

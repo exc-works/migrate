@@ -22,7 +22,6 @@ func TestHookConfigKindPanicsWhenNoKindIsSet(t *testing.T) {
 }
 
 func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
-	t.Setenv("TEST_HOOK_TIMEOUT", "12s")
 	t.Setenv("TEST_HOOK_SCRIPT", "hooks/verify.ts")
 	t.Setenv("TEST_HOOK_ARG", "started")
 
@@ -33,7 +32,6 @@ func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
 			BeforeUp: []HookConfig{{
 				Name:    "notify",
 				Command: []string{"./scripts/notify.sh", "${TEST_HOOK_ARG}"},
-				Timeout: "${TEST_HOOK_TIMEOUT}",
 			}},
 			BeforeEachUp:       []HookConfig{{Name: "audit-begin", SQL: "hooks/begin.sql"}},
 			AfterEachUp:        []HookConfig{{Name: "verify", Script: "${TEST_HOOK_SCRIPT}"}},
@@ -83,9 +81,6 @@ func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
 	}
 
 	beforeUp := yamlCfg.Hooks.BeforeUp[0]
-	if beforeUp.ParsedTimeout != 12*time.Second {
-		t.Fatalf("expected hook timeout 12s, got %v", beforeUp.ParsedTimeout)
-	}
 	if beforeUp.Command[1] != "started" {
 		t.Fatalf("expected expanded command arg, got %q", beforeUp.Command[1])
 	}
@@ -355,12 +350,12 @@ func TestHooksConfigJSONValidationErrors(t *testing.T) {
 	}
 }
 
-func TestHooksConfigRejectsEmptyExpandedTimeouts(t *testing.T) {
-	t.Setenv("EMPTY_HOOK_TIMEOUT", "   ")
+func TestHooksConfigExpandedTimeouts(t *testing.T) {
+	t.Setenv("TEST_HOOK_TIMEOUT", "   ")
 	dir := t.TempDir()
 
 	p1 := writeConfigTestFile(t, dir, "err_timeout.yml", `data_source_name: dsn
-error_hook_timeout: "${EMPTY_HOOK_TIMEOUT}"
+error_hook_timeout: "${TEST_HOOK_TIMEOUT}"
 `)
 	if _, err := Read(p1, ""); err == nil || !strings.Contains(err.Error(), "error_hook_timeout") {
 		t.Fatalf("expected error_hook_timeout error on empty env expansion, got: %v", err)
@@ -370,10 +365,15 @@ error_hook_timeout: "${EMPTY_HOOK_TIMEOUT}"
 hooks:
   before_up:
     - command: ["echo", "hi"]
-      timeout: "${EMPTY_HOOK_TIMEOUT}"
+      timeout: "${TEST_HOOK_TIMEOUT}"
 `)
 	if _, err := Read(p2, ""); err == nil || !strings.Contains(err.Error(), "positive duration") {
 		t.Fatalf("expected hook timeout error on empty env expansion, got: %v", err)
+	}
+	t.Setenv("TEST_HOOK_TIMEOUT", "12s")
+	cfg, err := Read(p2, "")
+	if err != nil || cfg.Hooks.BeforeUp[0].ParsedTimeout != 12*time.Second {
+		t.Fatalf("expected expanded hook timeout of 12s, got %+v, err=%v", cfg, err)
 	}
 }
 

@@ -81,13 +81,13 @@ func ReadProject(path, workingDir string) (*FileConfig, error) {
 	return cfg, err
 }
 
-func readProject(path, workingDir string, expandTimeoutEnv bool) (*FileConfig, string, error) {
+func readProject(path, workingDir string, expandEnv bool) (*FileConfig, string, error) {
 	content, resolvedPath, err := readConfigFile(path, workingDir)
 	if err != nil {
 		return nil, "", err
 	}
 	var cfg FileConfig
-	if err := decodeConfig(resolvedPath, content, &cfg, expandTimeoutEnv); err != nil {
+	if err := decodeConfig(resolvedPath, content, &cfg, expandEnv); err != nil {
 		return nil, "", err
 	}
 	if workingDir != "" {
@@ -106,17 +106,6 @@ func readProject(path, workingDir string, expandTimeoutEnv bool) (*FileConfig, s
 }
 
 func resolveTunnelConfig(o *tunnel.Options, base string) error {
-	fields := []*string{&o.Host, &o.User, &o.Auth.Type, &o.Auth.KeyFile, &o.KnownHostsFile, &o.ConnectTimeout, &o.KeepaliveInterval, &o.KeepaliveTimeout}
-	if o.Proxy != nil {
-		fields = append(fields, &o.Proxy.Type, &o.Proxy.Address, &o.Proxy.Username)
-	}
-	for _, field := range fields {
-		value, err := ReplaceEnvVar(*field)
-		if err != nil {
-			return errors.New("missing environment variable in ssh_tunnel configuration")
-		}
-		*field = value
-	}
 	normalized, err := o.Normalize()
 	if err != nil {
 		return err

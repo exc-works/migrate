@@ -66,14 +66,9 @@ func cloneTunnel(options *tunnel.Options) *tunnel.Options {
 }
 
 func resolveConnection(cfg *FileConfig, base string) error {
-	dsn, err := ReplaceEnvVar(cfg.DataSourceName)
-	if err != nil {
-		return err
-	}
-	if dsn == "" {
+	if cfg.DataSourceName == "" {
 		return errors.New("data_source_name must be set")
 	}
-	cfg.DataSourceName = dsn
 	if cfg.SSHTunnel != nil {
 		return resolveTunnelConfig(cfg.SSHTunnel, base)
 	}

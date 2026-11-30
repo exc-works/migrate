@@ -67,6 +67,8 @@ data_sources:
 读取端使用 Viper 内置的 YAML 和 JSON 解码，并将配置读到同一份 FileConfig。
 配置键和数据源名称遵循 Viper 的大小写规则。两种格式共享默认值、环境变量替换、
 SSH 继承和业务校验。YAML 类型或语法错误只返回安全位置与摘要。
+完整读取配置时，前置解码 hook 展开字段值中的 `${ENV:default}`，Duration 解码随后执行。
+数据源名称作为映射键保留，生成迁移文件的 `ReadProject` 延后环境变量展开。
 纯 JSON 的错误定位和尾随文本检查保留。不要在 YAML 失败后再试 JSON 解析。
 
 CLI 不再用固定的 JSON 默认 flag 值掩盖用户是否显式指定 -c；由配置读取入口

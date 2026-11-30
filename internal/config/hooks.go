@@ -28,8 +28,6 @@ type HookConfig struct {
 	Script string `json:"script,omitempty" yaml:"script,omitempty"`
 	// Command lists the executable followed by its arguments, passed directly to the process.
 	Command []string `json:"command,omitempty" yaml:"command,omitempty" validate:"omitnil,min=1"`
-	// Timeout is an optional positive Go duration for this hook.
-	Timeout string `json:"timeout,omitempty" yaml:"timeout,omitempty"`
 	// WorkingDir applies to command hooks and defaults to the config file's directory.
 	WorkingDir string `json:"working_dir,omitempty" yaml:"working_dir,omitempty"`
 
@@ -37,8 +35,8 @@ type HookConfig struct {
 	ResolvedPath string `json:"-" yaml:"-"`
 	// ResolvedWorkingDir is the directory used when starting a command hook.
 	ResolvedWorkingDir string `json:"-" yaml:"-"`
-	// ParsedTimeout is the resolved Timeout, or zero when Timeout is omitted.
-	ParsedTimeout time.Duration `json:"-" yaml:"-"`
+	// ParsedTimeout is the decoded timeout, or zero when timeout is omitted.
+	ParsedTimeout time.Duration `json:"-" yaml:"-" mapstructure:"timeout"`
 }
 
 // Kind returns the execution kind of a validated hook. It panics if no kind is set.
@@ -210,12 +208,6 @@ func validateHookItemStructure(phase string, idx int, item HookConfig) error {
 	if !hasCommand && strings.TrimSpace(item.WorkingDir) != "" {
 		return fmt.Errorf("hook %s[%d]: working_dir is only allowed for command hooks", phase, idx)
 	}
-	if item.Timeout != "" && !envPattern.MatchString(item.Timeout) {
-		duration, err := time.ParseDuration(strings.TrimSpace(item.Timeout))
-		if err != nil || duration <= 0 {
-			return fmt.Errorf("hook %s[%d]: timeout must be a positive duration", phase, idx)
-		}
-	}
 	return nil
 }
 
@@ -235,86 +227,13 @@ func resolveHooksConfig(cfg *FileConfig, base string) error {
 }
 
 func resolveHookItem(phase string, idx int, item *HookConfig, base string) error {
-	expandField := func(raw string) (string, error) {
-		if raw == "" {
-			return "", nil
-		}
-		out, err := ReplaceEnvVar(raw)
-		if err != nil {
-			return "", fmt.Errorf("hook %s[%d]: missing environment variable in configuration", phase, idx)
-		}
-		return out, nil
-	}
-
-	hadTimeout := strings.TrimSpace(item.Timeout) != ""
-
-	var err error
-	if item.Name, err = expandField(item.Name); err != nil {
-		return err
-	}
 	item.Name = strings.TrimSpace(item.Name)
-
-	if item.SQL, err = expandField(item.SQL); err != nil {
-		return err
-	}
 	item.SQL = strings.TrimSpace(item.SQL)
-
-	if item.Script, err = expandField(item.Script); err != nil {
-		return err
-	}
 	item.Script = strings.TrimSpace(item.Script)
-
-	if item.Timeout, err = expandField(item.Timeout); err != nil {
-		return err
-	}
-	item.Timeout = strings.TrimSpace(item.Timeout)
-
-	if item.WorkingDir, err = expandField(item.WorkingDir); err != nil {
-		return err
-	}
 	item.WorkingDir = strings.TrimSpace(item.WorkingDir)
 
-	if item.Command != nil {
-		expandedCmd := make([]string, len(item.Command))
-		for i, arg := range item.Command {
-			val, err := expandField(arg)
-			if err != nil {
-				return err
-			}
-			expandedCmd[i] = val
-		}
-		item.Command = expandedCmd
-	}
-
-	hasSQL := item.SQL != ""
-	hasScript := item.Script != ""
-	hasCommand := item.Command != nil
-	count := 0
-	if hasSQL {
-		count++
-	}
-	if hasScript {
-		count++
-	}
-	if hasCommand {
-		count++
-	}
-	if count != 1 {
-		return fmt.Errorf("hook %s[%d]: exactly one of sql, script, or command must be set", phase, idx)
-	}
-	if !hasCommand && item.WorkingDir != "" {
-		return fmt.Errorf("hook %s[%d]: working_dir is only allowed for command hooks", phase, idx)
-	}
-	if hadTimeout {
-		duration, err := time.ParseDuration(item.Timeout)
-		if err != nil || duration <= 0 {
-			return fmt.Errorf("hook %s[%d]: timeout must be a positive duration", phase, idx)
-		}
-		item.ParsedTimeout = duration
-	}
-
-	switch {
-	case hasSQL:
+	switch item.Kind() {
+	case HookKindSQL:
 		if strings.ContainsRune(item.SQL, '\x00') {
 			return fmt.Errorf("hook %s[%d]: invalid sql path", phase, idx)
 		}
@@ -323,7 +242,7 @@ func resolveHookItem(phase string, idx int, item *HookConfig, base string) error
 			return fmt.Errorf("hook %s[%d]: %w", phase, idx, err)
 		}
 		item.ResolvedPath = resolved
-	case hasScript:
+	case HookKindScript:
 		if strings.ContainsRune(item.Script, '\x00') {
 			return fmt.Errorf("hook %s[%d]: invalid script path", phase, idx)
 		}
@@ -335,10 +254,7 @@ func resolveHookItem(phase string, idx int, item *HookConfig, base string) error
 			return fmt.Errorf("hook %s[%d]: %w", phase, idx, err)
 		}
 		item.ResolvedPath = resolved
-	case hasCommand:
-		if len(item.Command) == 0 || strings.TrimSpace(item.Command[0]) == "" {
-			return fmt.Errorf("hook %s[%d]: command must contain a nonempty executable", phase, idx)
-		}
+	case HookKindCommand:
 		if strings.ContainsRune(item.WorkingDir, '\x00') {
 			return fmt.Errorf("hook %s[%d]: invalid working_dir", phase, idx)
 		}
@@ -352,7 +268,7 @@ func resolveHookItem(phase string, idx int, item *HookConfig, base string) error
 		}
 		item.ResolvedWorkingDir = filepath.Clean(dir)
 	default:
-		panic("hook execution kind is missing after validation")
+		panic("unsupported hook execution kind")
 	}
 	return nil
 }
