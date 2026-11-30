@@ -9,7 +9,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func TestHookProgramRunsFreshVMPerInvocationWithFrozenEvent(t *testing.T) {
+func TestHookScriptRunsFreshVMPerInvocationWithFrozenEvent(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "script_hook.db"))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -19,9 +19,10 @@ func TestHookProgramRunsFreshVMPerInvocationWithFrozenEvent(t *testing.T) {
 		t.Fatalf("create table: %v", err)
 	}
 
-	// Module-level counter must reset to 0 on every Execute call (fresh VM).
+	// Module-level counter must reset on every instantiation. Hook phases own transactions.
 	src := `
 let counter = 0;
+export const config = {transaction: "ignored for hooks"};
 export function run(db, event) {
 	counter += 1;
 	try {
@@ -40,7 +41,8 @@ export function run(db, event) {
 	if err != nil {
 		t.Fatalf("compile hook: %v", err)
 	}
-	if err := prog.ValidateExports(context.Background()); err != nil {
+	ctx := context.Background()
+	if _, err := prog.Instantiate(ctx); err != nil {
 		t.Fatalf("validate exports: %v", err)
 	}
 
@@ -54,7 +56,11 @@ export function run(db, event) {
 			Filename:   "V" + ver + "__test.sql",
 			Error:      "",
 		}
-		if err := prog.Execute(context.Background(), db, "sqlite", ev); err != nil {
+		invocation, err := prog.Instantiate(ctx)
+		if err != nil {
+			t.Fatalf("instantiate hook for v%s: %v", ver, err)
+		}
+		if err := invocation.ExecuteHook(ctx, db, "sqlite", ev); err != nil {
 			t.Fatalf("execute hook for v%s: %v", ver, err)
 		}
 	}
@@ -85,12 +91,12 @@ export function run(db, event) {
 	}
 }
 
-func TestHookProgramRejectsAsyncAndMissingRun(t *testing.T) {
+func TestHookScriptRejectsAsyncAndMissingRun(t *testing.T) {
 	p1, err := CompileHook("missing.js", `export function up(db) {}`, Options{})
 	if err != nil {
 		t.Fatalf("compile missing.js: %v", err)
 	}
-	if err := p1.ValidateExports(context.Background()); err == nil {
+	if _, err := p1.Instantiate(context.Background()); err == nil {
 		t.Fatal("expected error for missing run export")
 	}
 
@@ -98,7 +104,7 @@ func TestHookProgramRejectsAsyncAndMissingRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compile async.js: %v", err)
 	}
-	if err := p2.ValidateExports(context.Background()); err == nil {
+	if _, err := p2.Instantiate(context.Background()); err == nil {
 		t.Fatal("expected error for async run export")
 	}
 }

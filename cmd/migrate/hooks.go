@@ -128,7 +128,7 @@ func buildSQLHook(item config.HookConfig) migrate.Hook {
 
 func buildScriptHook(item config.HookConfig, dialectName string, scriptOpts script.Options) migrate.Hook {
 	var mu sync.Mutex
-	var program *script.HookProgram
+	var program *script.Program
 
 	return migrate.Hook{
 		Name:        item.Name,
@@ -158,7 +158,7 @@ func buildScriptHook(item config.HookConfig, dialectName string, scriptOpts scri
 				return err
 			}
 			if !dryRun {
-				if err := compiled.ValidateExports(ctx); err != nil {
+				if _, err := compiled.Instantiate(ctx); err != nil {
 					return err
 				}
 			}
@@ -180,7 +180,11 @@ func buildScriptHook(item config.HookConfig, dialectName string, scriptOpts scri
 				runCtx, cancel = context.WithTimeout(ctx, item.ParsedTimeout)
 				defer cancel()
 			}
-			return compiled.Execute(runCtx, event.DB, event.Dialect, buildHookScriptEvent(event))
+			invocation, err := compiled.Instantiate(runCtx)
+			if err != nil {
+				return err
+			}
+			return invocation.ExecuteHook(runCtx, event.DB, event.Dialect, buildHookScriptEvent(event))
 		},
 	}
 }
