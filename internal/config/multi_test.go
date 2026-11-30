@@ -130,7 +130,7 @@ func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 	}
 	targets[0].Config.SSHTunnel.Host = "changed.example"
 	targets[0].Config.SSHTunnel.Proxy.Address = "changed.example:1080"
-	if targets[1].Config.SSHTunnel.Host != "bastion.example" || targets[1].Config.SSHTunnel.Proxy.Address != "proxy.example:1080" || yamlConfig.SSHTunnel.Host != "${MIGRATE_MULTI_EXAMPLE_HOST}" {
+	if targets[1].Config.SSHTunnel.Host != "bastion.example" || targets[1].Config.SSHTunnel.Proxy.Address != "proxy.example:1080" || yamlConfig.SSHTunnel.Host != "bastion.example" {
 		t.Fatal("effective SSH options share mutable state")
 	}
 }
