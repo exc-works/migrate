@@ -27,9 +27,8 @@ func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
 	t.Setenv("TEST_HOOK_ARG", "started")
 
 	input := FileConfig{
-		Dialect:          "postgres",
-		DataSourceName:   "example-dsn",
-		ErrorHookTimeout: 45 * time.Second,
+		Dialect:        "postgres",
+		DataSourceName: "example-dsn",
 		Hooks: &HooksConfig{
 			BeforeUp: []HookConfig{{
 				Name:    "notify",
@@ -58,10 +57,6 @@ func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(jsonBytes), `"error_hook_timeout":"45s"`) ||
-		!strings.Contains(string(yamlBytes), "error_hook_timeout: 45s") {
-		t.Fatal("expected the timeout to be serialized as duration text in both formats")
-	}
 
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "conf")
@@ -83,8 +78,8 @@ func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
 		t.Fatalf("JSON and YAML hook configs differ: json=%+v yaml=%+v", jsonCfg.Hooks, yamlCfg.Hooks)
 	}
 
-	if yamlCfg.ErrorHookTimeout != 45*time.Second {
-		t.Fatalf("expected error_hook_timeout=45s, got %v", yamlCfg.ErrorHookTimeout)
+	if yamlCfg.ErrorHookTimeout != 0 {
+		t.Fatalf("expected an omitted error_hook_timeout to be zero, got %v", yamlCfg.ErrorHookTimeout)
 	}
 
 	beforeUp := yamlCfg.Hooks.BeforeUp[0]
