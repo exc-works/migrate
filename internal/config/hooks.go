@@ -20,19 +20,31 @@ const (
 	HookKindCommand = "command"
 )
 
+// HookConfig declares one lifecycle hook. Exactly one of SQL, Script, or Command
+// must be set.
 type HookConfig struct {
-	Name       string   `json:"name,omitempty" yaml:"name,omitempty"`
-	SQL        string   `json:"sql,omitempty" yaml:"sql,omitempty"`
-	Script     string   `json:"script,omitempty" yaml:"script,omitempty"`
-	Command    []string `json:"command,omitempty" yaml:"command,omitempty"`
-	Timeout    string   `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	WorkingDir string   `json:"working_dir,omitempty" yaml:"working_dir,omitempty"`
+	// Name is an optional label used in diagnostics and dry-run output.
+	Name string `json:"name,omitempty" yaml:"name,omitempty"`
+	// SQL is the path to a standalone SQL file.
+	SQL string `json:"sql,omitempty" yaml:"sql,omitempty"`
+	// Script is the path to a JS, MJS, or TS file that exports run(db, event).
+	Script string `json:"script,omitempty" yaml:"script,omitempty"`
+	// Command lists the executable followed by its arguments, passed directly to the process.
+	Command []string `json:"command,omitempty" yaml:"command,omitempty"`
+	// Timeout is an optional positive Go duration for this hook.
+	Timeout string `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	// WorkingDir applies to command hooks and defaults to the config file's directory.
+	WorkingDir string `json:"working_dir,omitempty" yaml:"working_dir,omitempty"`
 
-	ResolvedPath       string        `json:"-" yaml:"-"`
-	ResolvedWorkingDir string        `json:"-" yaml:"-"`
-	ParsedTimeout      time.Duration `json:"-" yaml:"-"`
+	// ResolvedPath is the SQL or script path resolved against the config file's directory.
+	ResolvedPath string `json:"-" yaml:"-"`
+	// ResolvedWorkingDir is the directory used when starting a command hook.
+	ResolvedWorkingDir string `json:"-" yaml:"-"`
+	// ParsedTimeout is the resolved Timeout, or zero when Timeout is omitted.
+	ParsedTimeout time.Duration `json:"-" yaml:"-"`
 }
 
+// Kind returns the execution kind of a validated hook. It panics if no kind is set.
 func (h HookConfig) Kind() string {
 	switch {
 	case strings.TrimSpace(h.SQL) != "":
@@ -42,7 +54,7 @@ func (h HookConfig) Kind() string {
 	case len(h.Command) > 0:
 		return HookKindCommand
 	default:
-		return ""
+		panic("hook execution kind is missing")
 	}
 }
 
@@ -54,6 +66,9 @@ func (h HookConfig) clone() HookConfig {
 	return copied
 }
 
+// HooksConfig groups hooks by lifecycle phase for Up and Down migrations.
+// Hooks within each phase run in declaration order. Fields with Each apply to
+// a single migration step, and fields ending in Error handle failures.
 type HooksConfig struct {
 	BeforeUp           []HookConfig `json:"before_up,omitempty" yaml:"before_up,omitempty"`
 	BeforeEachUp       []HookConfig `json:"before_each_up,omitempty" yaml:"before_each_up,omitempty"`
@@ -235,6 +250,7 @@ func validateMappingKeys(node *yaml.Node, allowed map[string]struct{}, errMsg st
 	return nil
 }
 
+// hookPhaseSlot pairs a config key with its hook list for validation and resolution.
 type hookPhaseSlot struct {
 	name  string
 	items *[]HookConfig
@@ -539,6 +555,8 @@ func resolveHookItem(phase string, idx int, item *HookConfig, base string) error
 			dir = resolved
 		}
 		item.ResolvedWorkingDir = filepath.Clean(dir)
+	default:
+		panic("hook execution kind is missing after validation")
 	}
 	return nil
 }

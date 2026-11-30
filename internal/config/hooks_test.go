@@ -12,6 +12,15 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func TestHookConfigKindPanicsWhenNoKindIsSet(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("Kind did not panic for a hook without an execution kind")
+		}
+	}()
+	HookConfig{}.Kind()
+}
+
 func TestHooksConfigYAMLAndJSONEquivalenceAndPathResolution(t *testing.T) {
 	t.Setenv("TEST_HOOK_TIMEOUT", "12s")
 	t.Setenv("TEST_ERR_TIMEOUT", "45s")
