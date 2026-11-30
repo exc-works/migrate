@@ -26,11 +26,14 @@ type Config struct {
 	Logger  logger.Logger
 
 	SchemaName        string
+	DataSourceName    string
 	MigrateOutOfOrder bool
 	MigrationSource   source.MigrationSource
 	DryRun            bool
 	DryRunOutput      io.Writer
 	ScriptOptions     script.Options
+	Hooks             Hooks
+	ErrorHookTimeout  time.Duration
 }
 
 type Service struct {
@@ -38,13 +41,12 @@ type Service struct {
 	cfg Config
 }
 
-type execContextRunner interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
+type execContextRunner = DBExecutor
 
 func (s *Service) Config() Config {
-	return s.cfg
+	cfg := s.cfg
+	cfg.Hooks = cfg.Hooks.clone()
+	return cfg
 }
 
 // Context includes cancellation supplied by an owned database transport.
@@ -75,6 +77,16 @@ func NewService(ctx context.Context, cfg Config) (*Service, error) {
 	if cfg.DryRunOutput == nil {
 		cfg.DryRunOutput = io.Discard
 	}
+	if cfg.ErrorHookTimeout < 0 {
+		return nil, errors.New("error hook timeout must not be negative")
+	}
+	if cfg.ErrorHookTimeout == 0 {
+		cfg.ErrorHookTimeout = DefaultErrorHookTimeout
+	}
+	if err := validateHooks(cfg.Hooks); err != nil {
+		return nil, err
+	}
+	cfg.Hooks = cfg.Hooks.clone()
 	options, err := cfg.ScriptOptions.Normalize()
 	if err != nil {
 		return nil, err
@@ -196,13 +208,40 @@ func (s *Service) Up() error {
 	if err != nil {
 		return err
 	}
-	nextID := maxID
-	for _, item := range plan {
-		if err := s.applyUp(item.migration, item.step, insertSQL, &nextID); err != nil {
-			return err
-		}
+	if err := s.prepareHooks(parser.DirectionUpName); err != nil {
+		return err
 	}
-	return nil
+	if len(plan) == 0 {
+		return nil
+	}
+	if s.cfg.DryRun {
+		return s.writeDryRunPlan(parser.DirectionUpName, plan)
+	}
+	planned := migrationsFromPlan(plan)
+	if err := s.runNormalHooks(s.ctx, HookBeforeUp, parser.DirectionUpName, nil, planned, nil, nil); err != nil {
+		return err
+	}
+	nextID := maxID
+	applied := make([]Migration, 0, len(plan))
+	for _, item := range plan {
+		if err := s.ctx.Err(); err != nil {
+			current := item.migration
+			runErr := s.runErrorHooks(HookAfterUpError, parser.DirectionUpName, planned, applied, &current, err)
+			return errors.Join(err, runErr)
+		}
+		beforeEachDone, err := s.applyUpStep(item.migration, item.step, insertSQL, &nextID, planned, applied)
+		if err != nil {
+			current := item.migration
+			var eachErr error
+			if beforeEachDone {
+				eachErr = s.runErrorHooks(HookAfterEachUpError, parser.DirectionUpName, planned, applied, &current, err)
+			}
+			runErr := s.runErrorHooks(HookAfterUpError, parser.DirectionUpName, planned, applied, &current, err)
+			return errors.Join(err, eachErr, runErr)
+		}
+		applied = append(applied, item.migration)
+	}
+	return s.runNormalHooks(s.ctx, HookAfterUp, parser.DirectionUpName, nil, planned, applied, nil)
 }
 
 func (s *Service) Down(toVersion string, all bool) error {
@@ -251,21 +290,69 @@ func (s *Service) Down(toVersion string, all bool) error {
 	if err != nil {
 		return err
 	}
-	for _, item := range plan {
-		if err := s.applyDown(item.migration, item.step, deleteSQL); err != nil {
-			return err
-		}
+	if err := s.prepareHooks(parser.DirectionDownName); err != nil {
+		return err
 	}
-	return nil
+	if len(plan) == 0 {
+		return nil
+	}
+	if s.cfg.DryRun {
+		return s.writeDryRunPlan(parser.DirectionDownName, plan)
+	}
+	planned := migrationsFromPlan(plan)
+	if err := s.runNormalHooks(s.ctx, HookBeforeDown, parser.DirectionDownName, nil, planned, nil, nil); err != nil {
+		return err
+	}
+	applied := make([]Migration, 0, len(plan))
+	for _, item := range plan {
+		if err := s.ctx.Err(); err != nil {
+			current := item.migration
+			runErr := s.runErrorHooks(HookAfterDownError, parser.DirectionDownName, planned, applied, &current, err)
+			return errors.Join(err, runErr)
+		}
+		beforeEachDone, err := s.applyDownStep(item.migration, item.step, deleteSQL, planned, applied)
+		if err != nil {
+			current := item.migration
+			var eachErr error
+			if beforeEachDone {
+				eachErr = s.runErrorHooks(HookAfterEachDownError, parser.DirectionDownName, planned, applied, &current, err)
+			}
+			runErr := s.runErrorHooks(HookAfterDownError, parser.DirectionDownName, planned, applied, &current, err)
+			return errors.Join(err, eachErr, runErr)
+		}
+		applied = append(applied, item.migration)
+	}
+	return s.runNormalHooks(s.ctx, HookAfterDown, parser.DirectionDownName, nil, planned, applied, nil)
 }
 
 func (s *Service) applyUp(m Migration, step migrationStep, insertSQL string, nextID *uint64) error {
-	return s.withStepTransaction(step, func(runner execContextRunner) error {
+	_, err := s.applyUpStep(m, step, insertSQL, nextID, nil, nil)
+	return err
+}
+
+func (s *Service) applyUpStep(
+	m Migration,
+	step migrationStep,
+	insertSQL string,
+	nextID *uint64,
+	planned []Migration,
+	applied []Migration,
+) (bool, error) {
+	beforeEachDone := false
+	err := s.withStepTransaction(step, func(runner execContextRunner) error {
+		current := m
+		if err := s.runNormalHooks(s.ctx, HookBeforeEachUp, parser.DirectionUpName, runner, planned, applied, &current); err != nil {
+			return err
+		}
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		beforeEachDone = true
 		if err := s.executeStep(runner, step); err != nil {
 			return err
 		}
-		if s.cfg.DryRun {
-			return nil
+		if err := s.runNormalHooks(s.ctx, HookAfterEachUp, parser.DirectionUpName, runner, planned, applied, &current); err != nil {
+			return err
 		}
 		*nextID = *nextID + 1
 		record := SchemaRecord{
@@ -281,21 +368,43 @@ func (s *Service) applyUp(m Migration, step migrationStep, insertSQL string, nex
 		}
 		return nil
 	})
+	return beforeEachDone, err
 }
 
 func (s *Service) applyDown(m Migration, step migrationStep, deleteSQL string) error {
-	return s.withStepTransaction(step, func(runner execContextRunner) error {
+	_, err := s.applyDownStep(m, step, deleteSQL, nil, nil)
+	return err
+}
+
+func (s *Service) applyDownStep(
+	m Migration,
+	step migrationStep,
+	deleteSQL string,
+	planned []Migration,
+	applied []Migration,
+) (bool, error) {
+	beforeEachDone := false
+	err := s.withStepTransaction(step, func(runner execContextRunner) error {
+		current := m
+		if err := s.runNormalHooks(s.ctx, HookBeforeEachDown, parser.DirectionDownName, runner, planned, applied, &current); err != nil {
+			return err
+		}
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		beforeEachDone = true
 		if err := s.executeStep(runner, step); err != nil {
 			return err
 		}
-		if s.cfg.DryRun {
-			return nil
+		if err := s.runNormalHooks(s.ctx, HookAfterEachDown, parser.DirectionDownName, runner, planned, applied, &current); err != nil {
+			return err
 		}
 		if _, err := runner.ExecContext(s.ctx, deleteSQL, m.Filename); err != nil {
 			return fmt.Errorf("delete migration history %s: %w", m.Filename, err)
 		}
 		return nil
 	})
+	return beforeEachDone, err
 }
 
 func (s *Service) withTx(fn func(runner execContextRunner) error) (err error) {

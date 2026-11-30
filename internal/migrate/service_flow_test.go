@@ -94,8 +94,6 @@ func TestUpDryRunPrintsSQLWithoutExecution(t *testing.T) {
 	selectSQL, _ := dialect.PostgresDialect{}.SelectSchemaSQL("migration_schema")
 	emptyRows := sqlmock.NewRows([]string{"id", "version", "filename", "hash", "status", "created_at"})
 	mock.ExpectQuery(regexp.QuoteMeta(selectSQL)).WillReturnRows(emptyRows)
-	mock.ExpectBegin()
-	mock.ExpectCommit()
 
 	if err := svc.Up(); err != nil {
 		t.Fatalf("unexpected error: %v", err)

@@ -18,6 +18,12 @@ var (
 	_ *internalmigrate.Migration       = (*Migration)(nil)
 	_ *internalmigrate.SchemaRecord    = (*SchemaRecord)(nil)
 	_ *internalmigrate.MigrationStatus = (*MigrationStatus)(nil)
+	_ *internalmigrate.HookEvent       = (*HookEvent)(nil)
+	_ *internalmigrate.Hook            = (*Hook)(nil)
+	_ *internalmigrate.Hooks           = (*Hooks)(nil)
+	_ internalmigrate.DBExecutor       = (DBExecutor)(nil)
+	_ internalmigrate.HookFunc         = (HookFunc)(nil)
+	_ internalmigrate.HookPhase        = HookPhase("")
 
 	_ *source.Migration       = (*SourceFile)(nil)
 	_ *source.DirectorySource = (*DirectorySource)(nil)
