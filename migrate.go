@@ -33,6 +33,15 @@ type SchemaRecord = internalmigrate.SchemaRecord
 // MigrationStatus pairs a parsed Migration with its recorded SchemaRecord (if any).
 type MigrationStatus = internalmigrate.MigrationStatus
 
+// Direction identifies whether migrations are being applied (DirectionUp) or rolled back (DirectionDown).
+type Direction = internalmigrate.Direction
+
+// Canonical migration execution directions.
+const (
+	DirectionUp   = internalmigrate.DirectionUp
+	DirectionDown = internalmigrate.DirectionDown
+)
+
 // HookPhase identifies a lifecycle hook execution point.
 type HookPhase = internalmigrate.HookPhase
 

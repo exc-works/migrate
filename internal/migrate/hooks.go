@@ -12,12 +12,27 @@ import (
 	"time"
 
 	"github.com/exc-works/migrate/internal/parser"
+	"github.com/exc-works/migrate/internal/script"
 )
 
+// DefaultErrorHookTimeout is the fallback timeout applied to error hooks when
+// Config.ErrorHookTimeout is left at zero.
 const DefaultErrorHookTimeout = 30 * time.Second
 
+// Direction identifies whether migrations are being applied (DirectionUp) or
+// rolled back (DirectionDown).
+type Direction = parser.Direction
+
+// Canonical migration execution directions.
+const (
+	DirectionUp   = parser.DirectionUp
+	DirectionDown = parser.DirectionDown
+)
+
+// HookPhase identifies one of the 12 run-level or per-step lifecycle hook points.
 type HookPhase string
 
+// Lifecycle hook phase identifiers for Up and Down runs.
 const (
 	HookBeforeUp           HookPhase = "beforeUp"
 	HookAfterUp            HookPhase = "afterUp"
@@ -33,48 +48,79 @@ const (
 	HookAfterEachDownError HookPhase = "afterEachDownError"
 )
 
-// DBExecutor abstracts *sql.Tx, *sql.Conn, *sql.DB, and the lazy per-hook
-// connection wrapper used by run-level and error hooks.
-type DBExecutor interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
+// DBExecutor reuses the narrow database execution interface implemented by
+// *sql.Tx, *sql.Conn, *sql.DB, and the lazy per-hook connection wrapper.
+type DBExecutor = script.Database
 
+// HookEvent carries lifecycle metadata and execution context for a hook call.
 type HookEvent struct {
-	Phase      HookPhase
-	Direction  string
-	Dialect    string
+	// Phase is the lifecycle point currently being executed.
+	Phase HookPhase
+	// Direction indicates whether the run is applying (DirectionUp) or rolling back (DirectionDown).
+	Direction Direction
+	// Dialect is the canonical database dialect name (for example "postgres" or "sqlite").
+	Dialect string
+	// SchemaName is the migration history table name.
 	SchemaName string
+	// DataSource is the logical target name in multi-database runs, or empty in single-database runs.
 	DataSource string
-	DB         DBExecutor
-	Planned    []Migration
-	Applied    []Migration
-	Migration  *Migration
-	Err        error
-	Canceled   bool
+	// DB executes SQL against the database. Step-level normal hooks share the active step
+	// transaction/connection; run-level and error hooks receive a lazy new-connection wrapper.
+	DB DBExecutor
+	// Planned is a snapshot of all migrations scheduled for this Up/Down run.
+	Planned []Migration
+	// Applied is a snapshot of migrations already committed in this run prior to this event.
+	Applied []Migration
+	// Migration is the current step for Each-level hooks, or the failing step for Run-level error hooks.
+	Migration *Migration
+	// Err is the triggering migration or step error for error hooks, and nil for normal hooks.
+	Err error
+	// Canceled reports whether an error hook was triggered after context cancellation.
+	Canceled bool
 }
 
+// HookFunc executes a single lifecycle hook callback.
 type HookFunc func(ctx context.Context, event HookEvent) error
 
+// Hook defines a single lifecycle hook callback with optional display metadata
+// and static preparation logic.
 type Hook struct {
-	Name        string
+	// Name is an optional label shown in logs, errors, and --dry-run output.
+	Name string
+	// Description is optional extra detail shown in --dry-run output (such as a file path or kind).
 	Description string
-	Prepare     func(ctx context.Context, dryRun bool) error
-	Run         HookFunc
+	// Prepare optionally validates or compiles hook resources before execution begins.
+	// When dryRun is true, Prepare must perform static checks only without executing side effects.
+	Prepare func(ctx context.Context, dryRun bool) error
+	// Run executes the hook body when its lifecycle phase fires. Required.
+	Run HookFunc
 }
 
+// Hooks groups ordered lifecycle hooks for all 12 Up and Down phases.
 type Hooks struct {
-	BeforeUp           []Hook
-	AfterUp            []Hook
-	AfterUpError       []Hook
-	BeforeEachUp       []Hook
-	AfterEachUp        []Hook
-	AfterEachUpError   []Hook
-	BeforeDown         []Hook
-	AfterDown          []Hook
-	AfterDownError     []Hook
-	BeforeEachDown     []Hook
-	AfterEachDown      []Hook
+	// BeforeUp runs once before the first planned Up migration, outside any migration transaction.
+	BeforeUp []Hook
+	// AfterUp runs once after all planned Up migrations commit, outside any migration transaction.
+	AfterUp []Hook
+	// AfterUpError runs after an Up step fails or is canceled once BeforeUp has succeeded.
+	AfterUpError []Hook
+	// BeforeEachUp runs inside each Up step transaction/connection before executing the migration.
+	BeforeEachUp []Hook
+	// AfterEachUp runs inside each Up step transaction/connection after the migration succeeds and before history insert/commit.
+	AfterEachUp []Hook
+	// AfterEachUpError runs on a fresh connection after a failed Up step rolls back (skipped if BeforeEachUp failed).
+	AfterEachUpError []Hook
+	// BeforeDown runs once before the first planned Down migration, outside any migration transaction.
+	BeforeDown []Hook
+	// AfterDown runs once after all planned Down migrations commit, outside any migration transaction.
+	AfterDown []Hook
+	// AfterDownError runs after a Down step fails or is canceled once BeforeDown has succeeded.
+	AfterDownError []Hook
+	// BeforeEachDown runs inside each Down step transaction/connection before executing the rollback.
+	BeforeEachDown []Hook
+	// AfterEachDown runs inside each Down step transaction/connection after the rollback succeeds and before history delete/commit.
+	AfterEachDown []Hook
+	// AfterEachDownError runs on a fresh connection after a failed Down step rolls back (skipped if BeforeEachDown failed).
 	AfterEachDownError []Hook
 }
 
@@ -95,34 +141,34 @@ func (h Hooks) clone() Hooks {
 	}
 }
 
-func (h Hooks) forPhase(phase HookPhase) []Hook {
+func (h Hooks) forPhase(phase HookPhase) ([]Hook, error) {
 	switch phase {
 	case HookBeforeUp:
-		return h.BeforeUp
+		return h.BeforeUp, nil
 	case HookAfterUp:
-		return h.AfterUp
+		return h.AfterUp, nil
 	case HookAfterUpError:
-		return h.AfterUpError
+		return h.AfterUpError, nil
 	case HookBeforeEachUp:
-		return h.BeforeEachUp
+		return h.BeforeEachUp, nil
 	case HookAfterEachUp:
-		return h.AfterEachUp
+		return h.AfterEachUp, nil
 	case HookAfterEachUpError:
-		return h.AfterEachUpError
+		return h.AfterEachUpError, nil
 	case HookBeforeDown:
-		return h.BeforeDown
+		return h.BeforeDown, nil
 	case HookAfterDown:
-		return h.AfterDown
+		return h.AfterDown, nil
 	case HookAfterDownError:
-		return h.AfterDownError
+		return h.AfterDownError, nil
 	case HookBeforeEachDown:
-		return h.BeforeEachDown
+		return h.BeforeEachDown, nil
 	case HookAfterEachDown:
-		return h.AfterEachDown
+		return h.AfterEachDown, nil
 	case HookAfterEachDownError:
-		return h.AfterEachDownError
+		return h.AfterEachDownError, nil
 	default:
-		return nil
+		return nil, fmt.Errorf("unknown hook phase: %q", phase)
 	}
 }
 
@@ -143,7 +189,11 @@ var allHookPhases = []HookPhase{
 
 func validateHooks(h Hooks) error {
 	for _, phase := range allHookPhases {
-		for idx, hook := range h.forPhase(phase) {
+		hooks, err := h.forPhase(phase)
+		if err != nil {
+			return err
+		}
+		for idx, hook := range hooks {
 			if hook.Run == nil {
 				return fmt.Errorf("hook %s[%d]: run callback is required", phase, idx)
 			}
@@ -152,8 +202,8 @@ func validateHooks(h Hooks) error {
 	return nil
 }
 
-func directionHookPhases(direction string) []HookPhase {
-	if direction == parser.DirectionDownName {
+func directionHookPhases(direction Direction) []HookPhase {
+	if direction == DirectionDown {
 		return []HookPhase{
 			HookBeforeDown,
 			HookBeforeEachDown,
@@ -173,9 +223,13 @@ func directionHookPhases(direction string) []HookPhase {
 	}
 }
 
-func (s *Service) prepareHooks(direction string) error {
+func (s *Service) prepareHooks(direction Direction) error {
 	for _, phase := range directionHookPhases(direction) {
-		for _, hook := range s.cfg.Hooks.forPhase(phase) {
+		hooks, err := s.cfg.Hooks.forPhase(phase)
+		if err != nil {
+			return err
+		}
+		for _, hook := range hooks {
 			if hook.Prepare == nil {
 				continue
 			}
@@ -230,12 +284,12 @@ func (s *Service) runHookPrepare(phase HookPhase, hook Hook) (err error) {
 	return nil
 }
 
-func (s *Service) writeDryRunPlan(direction string, plan []plannedMigration) error {
+func (s *Service) writeDryRunPlan(direction Direction, plan []plannedMigration) error {
 	beforeRun := HookBeforeUp
 	beforeEach := HookBeforeEachUp
 	afterEach := HookAfterEachUp
 	afterRun := HookAfterUp
-	if direction == parser.DirectionDownName {
+	if direction == DirectionDown {
 		beforeRun = HookBeforeDown
 		beforeEach = HookBeforeEachDown
 		afterEach = HookAfterEachDown
@@ -260,7 +314,11 @@ func (s *Service) writeDryRunPlan(direction string, plan []plannedMigration) err
 }
 
 func (s *Service) writeDryRunPhase(phase HookPhase) error {
-	for _, hook := range s.cfg.Hooks.forPhase(phase) {
+	hooks, err := s.cfg.Hooks.forPhase(phase)
+	if err != nil {
+		return err
+	}
+	for _, hook := range hooks {
 		line := formatDryRunHookLine(phase, hook)
 		if _, err := io.WriteString(s.cfg.DryRunOutput, line+"\n"); err != nil {
 			return err
@@ -300,13 +358,16 @@ func sanitizeHookText(raw string) string {
 func (s *Service) runNormalHooks(
 	ctx context.Context,
 	phase HookPhase,
-	direction string,
+	direction Direction,
 	sharedDB DBExecutor,
 	planned []Migration,
 	applied []Migration,
 	current *Migration,
 ) error {
-	hooks := s.cfg.Hooks.forPhase(phase)
+	hooks, err := s.cfg.Hooks.forPhase(phase)
+	if err != nil {
+		return err
+	}
 	if len(hooks) == 0 {
 		return nil
 	}
@@ -326,13 +387,16 @@ func (s *Service) runNormalHooks(
 
 func (s *Service) runErrorHooks(
 	phase HookPhase,
-	direction string,
+	direction Direction,
 	planned []Migration,
 	applied []Migration,
 	current *Migration,
 	cause error,
 ) error {
-	hooks := s.cfg.Hooks.forPhase(phase)
+	hooks, err := s.cfg.Hooks.forPhase(phase)
+	if err != nil {
+		return err
+	}
 	if len(hooks) == 0 {
 		return nil
 	}
@@ -356,7 +420,7 @@ func (s *Service) runErrorHooks(
 func (s *Service) invokeHook(
 	ctx context.Context,
 	phase HookPhase,
-	direction string,
+	direction Direction,
 	hook Hook,
 	sharedDB DBExecutor,
 	planned []Migration,

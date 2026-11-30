@@ -22,6 +22,7 @@ var (
 	_ *internalmigrate.Hook            = (*Hook)(nil)
 	_ *internalmigrate.Hooks           = (*Hooks)(nil)
 	_ internalmigrate.DBExecutor       = (DBExecutor)(nil)
+	_ internalmigrate.Direction        = Direction(false)
 	_ internalmigrate.HookFunc         = (HookFunc)(nil)
 	_ internalmigrate.HookPhase        = HookPhase("")
 

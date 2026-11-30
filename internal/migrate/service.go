@@ -208,17 +208,17 @@ func (s *Service) Up() error {
 	if err != nil {
 		return err
 	}
-	if err := s.prepareHooks(parser.DirectionUpName); err != nil {
-		return err
-	}
 	if len(plan) == 0 {
 		return nil
 	}
+	if err := s.prepareHooks(DirectionUp); err != nil {
+		return err
+	}
 	if s.cfg.DryRun {
-		return s.writeDryRunPlan(parser.DirectionUpName, plan)
+		return s.writeDryRunPlan(DirectionUp, plan)
 	}
 	planned := migrationsFromPlan(plan)
-	if err := s.runNormalHooks(s.ctx, HookBeforeUp, parser.DirectionUpName, nil, planned, nil, nil); err != nil {
+	if err := s.runNormalHooks(s.ctx, HookBeforeUp, DirectionUp, nil, planned, nil, nil); err != nil {
 		return err
 	}
 	nextID := maxID
@@ -226,7 +226,7 @@ func (s *Service) Up() error {
 	for _, item := range plan {
 		if err := s.ctx.Err(); err != nil {
 			current := item.migration
-			runErr := s.runErrorHooks(HookAfterUpError, parser.DirectionUpName, planned, applied, &current, err)
+			runErr := s.runErrorHooks(HookAfterUpError, DirectionUp, planned, applied, &current, err)
 			return errors.Join(err, runErr)
 		}
 		beforeEachDone, err := s.applyUpStep(item.migration, item.step, insertSQL, &nextID, planned, applied)
@@ -234,14 +234,14 @@ func (s *Service) Up() error {
 			current := item.migration
 			var eachErr error
 			if beforeEachDone {
-				eachErr = s.runErrorHooks(HookAfterEachUpError, parser.DirectionUpName, planned, applied, &current, err)
+				eachErr = s.runErrorHooks(HookAfterEachUpError, DirectionUp, planned, applied, &current, err)
 			}
-			runErr := s.runErrorHooks(HookAfterUpError, parser.DirectionUpName, planned, applied, &current, err)
+			runErr := s.runErrorHooks(HookAfterUpError, DirectionUp, planned, applied, &current, err)
 			return errors.Join(err, eachErr, runErr)
 		}
 		applied = append(applied, item.migration)
 	}
-	return s.runNormalHooks(s.ctx, HookAfterUp, parser.DirectionUpName, nil, planned, applied, nil)
+	return s.runNormalHooks(s.ctx, HookAfterUp, DirectionUp, nil, planned, applied, nil)
 }
 
 func (s *Service) Down(toVersion string, all bool) error {
@@ -290,24 +290,24 @@ func (s *Service) Down(toVersion string, all bool) error {
 	if err != nil {
 		return err
 	}
-	if err := s.prepareHooks(parser.DirectionDownName); err != nil {
-		return err
-	}
 	if len(plan) == 0 {
 		return nil
 	}
+	if err := s.prepareHooks(DirectionDown); err != nil {
+		return err
+	}
 	if s.cfg.DryRun {
-		return s.writeDryRunPlan(parser.DirectionDownName, plan)
+		return s.writeDryRunPlan(DirectionDown, plan)
 	}
 	planned := migrationsFromPlan(plan)
-	if err := s.runNormalHooks(s.ctx, HookBeforeDown, parser.DirectionDownName, nil, planned, nil, nil); err != nil {
+	if err := s.runNormalHooks(s.ctx, HookBeforeDown, DirectionDown, nil, planned, nil, nil); err != nil {
 		return err
 	}
 	applied := make([]Migration, 0, len(plan))
 	for _, item := range plan {
 		if err := s.ctx.Err(); err != nil {
 			current := item.migration
-			runErr := s.runErrorHooks(HookAfterDownError, parser.DirectionDownName, planned, applied, &current, err)
+			runErr := s.runErrorHooks(HookAfterDownError, DirectionDown, planned, applied, &current, err)
 			return errors.Join(err, runErr)
 		}
 		beforeEachDone, err := s.applyDownStep(item.migration, item.step, deleteSQL, planned, applied)
@@ -315,14 +315,14 @@ func (s *Service) Down(toVersion string, all bool) error {
 			current := item.migration
 			var eachErr error
 			if beforeEachDone {
-				eachErr = s.runErrorHooks(HookAfterEachDownError, parser.DirectionDownName, planned, applied, &current, err)
+				eachErr = s.runErrorHooks(HookAfterEachDownError, DirectionDown, planned, applied, &current, err)
 			}
-			runErr := s.runErrorHooks(HookAfterDownError, parser.DirectionDownName, planned, applied, &current, err)
+			runErr := s.runErrorHooks(HookAfterDownError, DirectionDown, planned, applied, &current, err)
 			return errors.Join(err, eachErr, runErr)
 		}
 		applied = append(applied, item.migration)
 	}
-	return s.runNormalHooks(s.ctx, HookAfterDown, parser.DirectionDownName, nil, planned, applied, nil)
+	return s.runNormalHooks(s.ctx, HookAfterDown, DirectionDown, nil, planned, applied, nil)
 }
 
 func (s *Service) applyUp(m Migration, step migrationStep, insertSQL string, nextID *uint64) error {
@@ -341,7 +341,7 @@ func (s *Service) applyUpStep(
 	beforeEachDone := false
 	err := s.withStepTransaction(step, func(runner execContextRunner) error {
 		current := m
-		if err := s.runNormalHooks(s.ctx, HookBeforeEachUp, parser.DirectionUpName, runner, planned, applied, &current); err != nil {
+		if err := s.runNormalHooks(s.ctx, HookBeforeEachUp, DirectionUp, runner, planned, applied, &current); err != nil {
 			return err
 		}
 		if err := s.ctx.Err(); err != nil {
@@ -351,7 +351,7 @@ func (s *Service) applyUpStep(
 		if err := s.executeStep(runner, step); err != nil {
 			return err
 		}
-		if err := s.runNormalHooks(s.ctx, HookAfterEachUp, parser.DirectionUpName, runner, planned, applied, &current); err != nil {
+		if err := s.runNormalHooks(s.ctx, HookAfterEachUp, DirectionUp, runner, planned, applied, &current); err != nil {
 			return err
 		}
 		*nextID = *nextID + 1
@@ -386,7 +386,7 @@ func (s *Service) applyDownStep(
 	beforeEachDone := false
 	err := s.withStepTransaction(step, func(runner execContextRunner) error {
 		current := m
-		if err := s.runNormalHooks(s.ctx, HookBeforeEachDown, parser.DirectionDownName, runner, planned, applied, &current); err != nil {
+		if err := s.runNormalHooks(s.ctx, HookBeforeEachDown, DirectionDown, runner, planned, applied, &current); err != nil {
 			return err
 		}
 		if err := s.ctx.Err(); err != nil {
@@ -396,7 +396,7 @@ func (s *Service) applyDownStep(
 		if err := s.executeStep(runner, step); err != nil {
 			return err
 		}
-		if err := s.runNormalHooks(s.ctx, HookAfterEachDown, parser.DirectionDownName, runner, planned, applied, &current); err != nil {
+		if err := s.runNormalHooks(s.ctx, HookAfterEachDown, DirectionDown, runner, planned, applied, &current); err != nil {
 			return err
 		}
 		if _, err := runner.ExecContext(s.ctx, deleteSQL, m.Filename); err != nil {

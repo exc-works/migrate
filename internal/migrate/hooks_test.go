@@ -109,6 +109,13 @@ func TestHooksFullUpDownOrderAndEventSnapshots(t *testing.T) {
 				if ev.Dialect != dialect.NameSQLite || ev.SchemaName != "migration_schema" || ev.DataSource != "shard_0" {
 					return fmt.Errorf("unexpected metadata: %+v", ev)
 				}
+				wantDir := DirectionUp
+				if strings.Contains(string(phase), "Down") {
+					wantDir = DirectionDown
+				}
+				if ev.Direction != wantDir {
+					return fmt.Errorf("direction mismatch for %s: got %v want %v", phase, ev.Direction, wantDir)
+				}
 				// Mutate snapshots to ensure caller mutations do not leak to subsequent hooks.
 				if len(ev.Planned) > 0 {
 					ev.Planned[0].Version = "mutated"
@@ -177,8 +184,13 @@ func TestHooksSkippedOnEmptyPlan(t *testing.T) {
 	}
 
 	called := 0
+	prepared := 0
 	countHook := Hook{
 		Name: "count",
+		Prepare: func(context.Context, bool) error {
+			prepared++
+			return errors.New("prepare must not run on empty plan")
+		},
 		Run: func(ctx context.Context, ev HookEvent) error {
 			called++
 			return nil
@@ -222,12 +234,19 @@ func TestHooksSkippedOnEmptyPlan(t *testing.T) {
 		t.Fatalf("expected empty dry-run output and 0 calls, got output=%q calls=%d", dryBuf.String(), called)
 	}
 
-	// Down to V1 (nothing newer than V1) has empty plan -> zero hooks executed.
+	// Down to V1 (nothing newer than V1) has empty plan -> zero hooks executed or prepared.
 	if err := svc.Down("1", false); err != nil {
 		t.Fatalf("empty down: %v", err)
 	}
-	if called != 0 {
-		t.Fatalf("expected 0 hook calls on empty down plan, got %d", called)
+	if called != 0 || prepared != 0 {
+		t.Fatalf("expected 0 hook calls and 0 prepares on empty plan, got called=%d prepared=%d", called, prepared)
+	}
+}
+
+func TestHooksUnknownPhaseReturnsError(t *testing.T) {
+	var h Hooks
+	if _, err := h.forPhase(HookPhase("unknownPhase")); err == nil || !strings.Contains(err.Error(), "unknown hook phase") {
+		t.Fatalf("expected unknown hook phase error, got: %v", err)
 	}
 }
 

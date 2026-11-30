@@ -21,6 +21,14 @@ const (
 	DirectionDownName = "down"
 )
 
+// String returns the canonical lowercase direction name ("up" or "down").
+func (d Direction) String() string {
+	if d == DirectionDown {
+		return DirectionDownName
+	}
+	return DirectionUpName
+}
+
 const sqlCmdPrefix = "-- +migrate "
 
 func SplitSQLStatements(r io.Reader, direction Direction) ([]string, error) {
