@@ -74,6 +74,18 @@ func TestDiscoveryDoesNotHideUnreadableOrDanglingFile(t *testing.T) {
 	}
 }
 
+func TestWorkingDirectoryOverrideSkipsFileEnvironmentExpansion(t *testing.T) {
+	unsetEnvForTest(t, "MIGRATE_UNUSED_WORKING_DIRECTORY")
+	dir := t.TempDir()
+	writeConfigTestFile(t, dir, DefaultYAMLFilename, `data_source_name: example
+working_directory: "${MIGRATE_UNUSED_WORKING_DIRECTORY}"
+`)
+	cfg, err := Read(DefaultYAMLFilename, dir)
+	if err != nil || cfg.WorkingDirectory != dir {
+		t.Fatalf("explicit working directory should override the file, got %+v, err=%v", cfg, err)
+	}
+}
+
 func TestJSONAndYAMLShareConfigurationAndSSHInheritance(t *testing.T) {
 	t.Setenv("MIGRATE_MULTI_EXAMPLE_DSN", "example://db/query?text=a#b")
 	t.Setenv("MIGRATE_MULTI_EXAMPLE_HOST", "bastion.example")
@@ -186,6 +198,32 @@ func TestMultiConfigurationValidation(t *testing.T) {
 	cfg, err := Read(path, "")
 	if err != nil || cfg.Targets()[0].Config.SSHTunnel != nil {
 		t.Fatalf("direct connection: %+v %v", cfg, err)
+	}
+}
+
+func TestSharedSSHTunnelExpandsOnlyWhenInherited(t *testing.T) {
+	unsetEnvForTest(t, "MIGRATE_SHARED_SSH_HOST")
+	dir := t.TempDir()
+	const shared = `ssh_tunnel:
+  host: "${MIGRATE_SHARED_SSH_HOST}"
+  user: example
+  auth: {type: agent}
+data_sources:
+  first:
+    data_source_name: example
+`
+	path := writeConfigTestFile(t, dir, DefaultYAMLFilename, shared+`    ssh_tunnel:
+      host: target.example
+      user: example
+      auth: {type: agent}
+`)
+	cfg, err := Read(path, "")
+	if err != nil || cfg.Targets()[0].Config.SSHTunnel.Host != "target.example" {
+		t.Fatalf("target SSH settings should override the shared settings, err=%v", err)
+	}
+	writeConfigTestFile(t, dir, DefaultYAMLFilename, shared)
+	if _, err := Read(path, ""); err == nil || !strings.Contains(err.Error(), "missing environment variable") {
+		t.Fatalf("expected missing environment error for inherited SSH settings, got %v", err)
 	}
 }
 
