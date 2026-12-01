@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/exc-works/migrate/internal/config"
 	"github.com/exc-works/migrate/internal/connection"
@@ -33,10 +32,14 @@ func newServiceFromConfigContext(ctx context.Context, c *config.FileConfig) (*mi
 // Each invocation owns its DB/transport. Writers and callbacks are supplied by
 // the caller so concurrent invocations never depend on Cobra's mutable state.
 func newCommandService(ctx context.Context, c *config.FileConfig, prompt tunnel.Prompt, hostKeyPrompt tunnel.HostKeyPrompt, logs, plan io.Writer) (svc *migrate.Service, cleanup func() error, err error) {
-	return newTargetCommandService(ctx, c, "", prompt, hostKeyPrompt, logs, plan)
+	prepared, err := prepareSource(ctx, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	return newTargetCommandService(ctx, c, "", prepared, prompt, hostKeyPrompt, logs, plan)
 }
 
-func newTargetCommandService(ctx context.Context, c *config.FileConfig, dataSourceName string, prompt tunnel.Prompt, hostKeyPrompt tunnel.HostKeyPrompt, logs, plan io.Writer) (svc *migrate.Service, cleanup func() error, err error) {
+func newTargetCommandService(ctx context.Context, c *config.FileConfig, dataSourceName string, prepared source.MigrationSource, prompt tunnel.Prompt, hostKeyPrompt tunnel.HostKeyPrompt, logs, plan io.Writer) (svc *migrate.Service, cleanup func() error, err error) {
 	options, err := c.ScriptOptions()
 	if err != nil {
 		return nil, nil, err
@@ -96,13 +99,11 @@ func newTargetCommandService(ctx context.Context, c *config.FileConfig, dataSour
 		SchemaName:        c.SchemaName,
 		DataSourceName:    dataSourceName,
 		MigrateOutOfOrder: c.MigrateOutOfOrder,
-		MigrationSource: source.DirectorySource{
-			Directory: filepath.Join(c.WorkingDirectory, c.MigrationSource),
-		},
-		DryRunOutput:     plan,
-		ScriptOptions:    options,
-		Hooks:            buildCLIHooks(c.Hooks, d.Name(), options, svcLogger, collectHookRedactionSecrets(c)),
-		ErrorHookTimeout: c.ErrorHookTimeout,
+		MigrationSource:   prepared,
+		DryRunOutput:      plan,
+		ScriptOptions:     options,
+		Hooks:             buildCLIHooks(c.Hooks, d.Name(), options, svcLogger, collectHookRedactionSecrets(c)),
+		ErrorHookTimeout:  c.ErrorHookTimeout,
 	})
 	if err != nil {
 		return nil, nil, err

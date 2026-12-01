@@ -1,0 +1,99 @@
+// Package s3 loads a migration directory from an Amazon S3 prefix.
+package s3
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	sdk "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/exc-works/migrate"
+	"github.com/exc-works/migrate/internal/snapshot"
+)
+
+type Location struct {
+	Bucket string
+	Prefix string
+}
+
+type Client interface {
+	ListObjectsV2(context.Context, *sdk.ListObjectsV2Input, ...func(*sdk.Options)) (*sdk.ListObjectsV2Output, error)
+	GetObject(context.Context, *sdk.GetObjectInput, ...func(*sdk.Options)) (*sdk.GetObjectOutput, error)
+}
+
+// Open reads every object before returning. Publish complete directories to immutable prefixes.
+func Open(ctx context.Context, c Client, loc Location) (migrate.FSSource, error) {
+	var empty migrate.FSSource
+	prefix := strings.TrimSuffix(loc.Prefix, "/")
+	if c == nil || loc.Bucket == "" || strings.ContainsAny(loc.Bucket, "/:@") || !snapshot.ValidPath(prefix) {
+		return empty, errors.New("invalid S3 migration location")
+	}
+	prefix += "/"
+	input := &sdk.ListObjectsV2Input{
+		Bucket: aws.String(loc.Bucket),
+		Prefix: aws.String(prefix),
+	}
+	b := snapshot.New()
+	count := 0
+	seen := map[string]bool{}
+	for {
+		page, err := c.ListObjectsV2(ctx, input)
+		if err != nil {
+			return empty, requestError(ctx, "unable to list migration objects")
+		}
+		for _, obj := range page.Contents {
+			key := aws.ToString(obj.Key)
+			if !strings.HasPrefix(key, prefix) {
+				return empty, errors.New("unexpected object outside migration prefix")
+			}
+			if strings.HasSuffix(key, "/") {
+				continue
+			}
+			name := strings.TrimPrefix(key, prefix)
+			if !snapshot.ValidPath(name) || aws.ToString(obj.ETag) == "" {
+				return empty, errors.New("invalid migration object metadata")
+			}
+			result, err := c.GetObject(ctx, &sdk.GetObjectInput{
+				Bucket:  input.Bucket,
+				Key:     obj.Key,
+				IfMatch: obj.ETag,
+			})
+			if err != nil {
+				return empty, requestError(ctx, "unable to read migration object at listed ETag")
+			}
+			err = b.Add(name, result.Body)
+			closeErr := result.Body.Close()
+			if err != nil {
+				return empty, err
+			}
+			if closeErr != nil {
+				return empty, errors.New("closing migration object failed")
+			}
+			count++
+		}
+		if !aws.ToBool(page.IsTruncated) {
+			break
+		}
+		token := aws.ToString(page.NextContinuationToken)
+		if token == "" || seen[token] || len(seen) >= snapshot.MaxEntries {
+			return empty, errors.New("invalid S3 pagination")
+		}
+		seen[token] = true
+		input.ContinuationToken = page.NextContinuationToken
+	}
+	if count == 0 {
+		return empty, errors.New("empty S3 migration prefix")
+	}
+	if err := ctx.Err(); err != nil {
+		return empty, err
+	}
+	return b.Finish()
+}
+
+func requestError(ctx context.Context, message string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New(message)
+}

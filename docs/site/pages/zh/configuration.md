@@ -342,3 +342,11 @@ migrate -w ./deploy -c configs/dev.yml status
 SSH 私钥等文件的相对路径则从配置文件所在目录查找。
 
 配置完成后，可以[编写第一条 SQL 迁移](./sql-migrations)，或设置[脚本执行限制](./script-transactions)。
+
+## 远程迁移目录
+
+`migration_source` 支持 `github://acme/payments/db/migrations#v1.8.0` 和 `s3://acme-releases/payments/v1.8.0/migrations/`。GitHub 支持分支、tag 和 commit SHA，固定 SHA 可以复现一次发布。S3 发布时，先上传完整目录，再切换配置，已发布的前缀应保持只读。
+
+私有 GitHub 仓库通过环境变量 `GITHUB_TOKEN` 授权。同仓库 Actions 使用 `contents: read` 并向迁移步骤传入 `github.token`；跨私有仓库使用具备目标仓库读取权限的 GitHub App 安装令牌或细粒度 PAT。S3 通过 AWS SDK 的默认凭据链读取工作负载角色或本地 profile，并需要配置 region。角色需要限定前缀的 `s3:ListBucket` 和对象的 `s3:GetObject`，使用客户管理的 KMS 密钥时还需解密权限。
+
+每次命令在连接数据库前准备一份文件，供全部目标库共享。相对 import 可使用目录内的辅助模块，CLI 所需 npm 依赖可在发布前打包。请在本地工作副本中生成新迁移。读取时限为 5 分钟，最多 10,000 个条目，单文件上限 16 MiB，文件内容总计上限 64 MiB。

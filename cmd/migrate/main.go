@@ -74,6 +74,7 @@ func newRootCommand(stdout, stderr io.Writer) *cobra.Command {
 	var svc *migrate.Service
 	var cleanup func() error
 	var multiConfig *config.FileConfig
+	var prepared source.MigrationSource
 	preRun := func(cmd *cobra.Command, args []string) error {
 		multiConfig = nil
 		parallel, err := cmd.Flags().GetInt("parallel")
@@ -83,6 +84,13 @@ func newRootCommand(stdout, stderr io.Writer) *cobra.Command {
 		c, err := config.Read(*cfgPath, *workingDir)
 		if err != nil {
 			return err
+		}
+		prepared = source.StringSource{}
+		if cmd.Name() != commandCreate {
+			prepared, err = prepareSource(cmd.Context(), c)
+			if err != nil {
+				return err
+			}
 		}
 		if c.DataSources != nil {
 			multiConfig = c
@@ -98,7 +106,7 @@ func newRootCommand(stdout, stderr io.Writer) *cobra.Command {
 				return terminalHostKey(ctx, cmd.ErrOrStderr(), info)
 			}
 		}
-		s, closeService, err := newCommandService(cmd.Context(), c, prompt, hostKeyPrompt, cmd.ErrOrStderr(), cmd.OutOrStdout())
+		s, closeService, err := newTargetCommandService(cmd.Context(), c, "", prepared, prompt, hostKeyPrompt, cmd.ErrOrStderr(), cmd.OutOrStdout())
 		cleanup = closeService
 		if err != nil {
 			return err
@@ -239,7 +247,18 @@ func newRootCommand(stdout, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			migrationDir := filepath.Join(c.WorkingDirectory, c.MigrationSource)
+			location, err := config.ReplaceEnvVar(c.MigrationSource)
+			if err != nil {
+				return errors.New("unable to resolve migration_source")
+			}
+			remote, err := sourceURL(location)
+			if err != nil {
+				return err
+			}
+			if remote != nil {
+				return errors.New("remote migration source is read-only; generate the migration in a local working copy")
+			}
+			migrationDir := filepath.Join(c.WorkingDirectory, location)
 			if err := os.MkdirAll(migrationDir, 0o755); err != nil {
 				return err
 			}
@@ -287,7 +306,7 @@ func newRootCommand(stdout, stderr io.Writer) *cobra.Command {
 		run := cmd.RunE
 		cmd.RunE = func(cmd *cobra.Command, args []string) (err error) {
 			if multiConfig != nil {
-				return runMultiCommand(cmd, args, multiConfig, *parallel, *noninteractive)
+				return runMultiCommand(cmd, args, multiConfig, prepared, *parallel, *noninteractive)
 			}
 			defer func() {
 				if cleanup != nil {

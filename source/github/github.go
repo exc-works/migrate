@@ -1,0 +1,181 @@
+// Package github loads migration directories using the GitHub.com REST API.
+package github
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/exc-works/migrate"
+	"github.com/exc-works/migrate/internal/snapshot"
+)
+
+type Location struct {
+	Owner     string
+	Repo      string
+	Directory string
+	Ref       string
+}
+
+type entry struct {
+	Path string
+	Mode string
+	SHA  string
+}
+
+type reader struct {
+	client http.Client
+	base   string
+	budget int
+}
+
+func validSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+// Open resolves the ref once and downloads ordinary files by immutable object ID.
+// The supplied client's transport may authenticate requests to api.github.com.
+func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSource, error) {
+	var empty migrate.FSSource
+	for _, part := range []string{loc.Owner, loc.Repo} {
+		if !snapshot.ValidPath(part) || strings.Contains(part, "/") {
+			return empty, errors.New("invalid GitHub repository")
+		}
+	}
+	if client == nil || !snapshot.ValidPath(loc.Directory) || loc.Ref == "" || loc.Ref == "." || loc.Ref == ".." {
+		return empty, errors.New("invalid GitHub migration location")
+	}
+	r := reader{
+		client: *client,
+		base:   "https://api.github.com/repos/" + url.PathEscape(loc.Owner) + "/" + url.PathEscape(loc.Repo) + "/",
+		budget: snapshot.MaxEntries,
+	}
+	r.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	var commit struct {
+		Commit struct{ Tree struct{ SHA string } }
+	}
+	if err := r.metadata(ctx, "commits/"+url.PathEscape(loc.Ref), &commit); err != nil {
+		return empty, err
+	}
+	tree := commit.Commit.Tree.SHA
+	for _, part := range strings.Split(loc.Directory, "/") {
+		items, err := r.tree(ctx, tree)
+		if err != nil {
+			return empty, err
+		}
+		tree = ""
+		for _, item := range items {
+			if item.Path == part && item.Mode == "040000" {
+				tree = item.SHA
+				break
+			}
+		}
+		if tree == "" {
+			return empty, errors.New("GitHub migration directory not found")
+		}
+	}
+	b := snapshot.New()
+	if err := r.walk(ctx, tree, "", b); err != nil {
+		return empty, err
+	}
+	if err := ctx.Err(); err != nil {
+		return empty, err
+	}
+	return b.Finish()
+}
+
+func (r *reader) get(ctx context.Context, endpoint, accept string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+endpoint, nil)
+	if err != nil {
+		return nil, errors.New("invalid GitHub API request")
+	}
+	req.Header.Set("Accept", accept)
+	res, err := r.client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("GitHub migration request failed")
+	}
+	if res.StatusCode != http.StatusOK {
+		res.Body.Close()
+		return nil, fmt.Errorf("GitHub migration request returned HTTP %d; check repository, ref and read permission", res.StatusCode)
+	}
+	return res.Body, nil
+}
+
+func (r *reader) metadata(ctx context.Context, endpoint string, out any) error {
+	body, err := r.get(ctx, endpoint, "application/vnd.github+json")
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, snapshot.MaxFile+1))
+	if err != nil || len(data) > snapshot.MaxFile || json.Unmarshal(data, out) != nil {
+		return errors.New("invalid or oversized GitHub metadata")
+	}
+	return nil
+}
+
+func (r *reader) tree(ctx context.Context, sha string) ([]entry, error) {
+	if !validSHA(sha) {
+		return nil, errors.New("invalid GitHub tree SHA")
+	}
+	var t struct {
+		Tree      []entry
+		Truncated bool
+	}
+	if err := r.metadata(ctx, "git/trees/"+sha, &t); err != nil {
+		return nil, err
+	}
+	if t.Truncated || t.Tree == nil {
+		return nil, errors.New("incomplete GitHub tree listing")
+	}
+	return t.Tree, nil
+}
+
+func (r *reader) walk(ctx context.Context, sha, prefix string, b *snapshot.Builder) error {
+	items, err := r.tree(ctx, sha)
+	if err != nil {
+		return err
+	}
+	r.budget -= len(items)
+	if r.budget < 0 {
+		return errors.New("GitHub migration tree exceeds entry limit")
+	}
+	for _, item := range items {
+		name := prefix + item.Path
+		if strings.Contains(item.Path, "/") || !snapshot.ValidPath(name) || !validSHA(item.SHA) {
+			return errors.New("invalid GitHub tree entry")
+		}
+		switch item.Mode {
+		case "040000":
+			if err := r.walk(ctx, item.SHA, name+"/", b); err != nil {
+				return err
+			}
+		case "100644", "100755":
+			body, err := r.get(ctx, "git/blobs/"+item.SHA, "application/vnd.github.raw+json")
+			if err != nil {
+				return err
+			}
+			err = b.Add(name, body)
+			body.Close()
+			if err != nil {
+				return err
+			}
+		default:
+			return errors.New("unsupported GitHub migration entry type")
+		}
+	}
+	return nil
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/exc-works/migrate/internal/config"
 	"github.com/exc-works/migrate/internal/migrate"
 	"github.com/exc-works/migrate/internal/parser"
+	"github.com/exc-works/migrate/internal/source"
 	"github.com/exc-works/migrate/internal/tunnel"
 	"github.com/spf13/cobra"
 )
@@ -40,7 +41,7 @@ type commandOperation struct {
 	toVersion string
 }
 
-func runMultiCommand(cmd *cobra.Command, args []string, cfg *config.FileConfig, parallel int, noninteractive bool) error {
+func runMultiCommand(cmd *cobra.Command, args []string, cfg *config.FileConfig, prepared source.MigrationSource, parallel int, noninteractive bool) error {
 	op := commandOperation{
 		name: cmd.Name(),
 	}
@@ -98,7 +99,7 @@ func runMultiCommand(cmd *cobra.Command, args []string, cfg *config.FileConfig, 
 				return terminalHostKey(ctx, stderr, info)
 			}
 		}
-		svc, cleanup, err := newTargetCommandService(ctx, &c, name, prompt, hostKeyPrompt, logs, &payload.plan)
+		svc, cleanup, err := newTargetCommandService(ctx, &c, name, prepared, prompt, hostKeyPrompt, logs, &payload.plan)
 		if err != nil {
 			return err
 		}

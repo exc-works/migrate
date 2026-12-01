@@ -100,3 +100,7 @@ func run(ctx context.Context) error {
 
 更多可运行 API 示例见
 [example_test.go](https://github.com/exc-works/migrate/blob/main/example_test.go)。
+
+## 远程迁移目录
+
+Go 调用方可导入 `github.com/exc-works/migrate/source/github` 或 `github.com/exc-works/migrate/source/s3`，调用 `Open(ctx, client, location)`，将返回的 `FSSource` 赋给 `migrate.Config.MigrationSource`。GitHub 使用带认证传输的 HTTP client，S3 使用 AWS SDK for Go v2 的 S3 client。用 context 控制下载时限，多个数据库可复用同一个结果。[调用示例](../go-library#load-a-remote-migration-directory)
