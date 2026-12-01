@@ -298,3 +298,12 @@ migrate -w ./deploy -c configs/dev.yml status
 ```
 
 `-w`에서 설정을 찾고 `working_directory`를 덮어씁니다. 상대 `migration_source`는 작업 디렉터리 기준이며 `-c`만으로 바뀌지 않습니다. 상대 SSH 파일 경로는 설정 파일 디렉터리 기준입니다.
+
+## 원격 마이그레이션 소스 {#remote-migration-directories}
+
+`migration_source`에 특정 커밋의 GitHub 디렉터리나 릴리스 전용 S3 접두사를 지정합니다. GitHub는 기본적으로 API를 통해 ZIP을 다운로드합니다. `github.transport: ssh`를 선택하면 실행 계정의 OpenSSH 설정을 사용합니다. S3는 AWS SDK 자격 증명 체인을 사용합니다. 여러 데이터베이스가 다운로드 결과를 공유하며 각자의 이력에 따라 마이그레이션과 훅을 실행합니다.
+
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+# migration_source: "s3://acme-releases/payments/v1.8.0/migrations/"
+```

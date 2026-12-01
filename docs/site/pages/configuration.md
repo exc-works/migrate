@@ -28,7 +28,7 @@ schema_name: migration_schema
 | `dialect` | Database type; see [supported names](./databases#aliases) | `postgres` |
 | `data_source_name` | Database connection string; choose this or `data_sources` | Required for one database |
 | `data_sources` | Named databases and their connection settings; see [multiple databases](#multiple-databases) | Disabled |
-| `migration_source` | Directory containing migration files | `migrations` |
+| `migration_source` | Local migration directory, GitHub directory or S3 prefix | `migrations` |
 | `schema_name` | Migration history table name | `migration_schema` |
 | `working_directory` | Starting directory for finding migration files | Current directory |
 | `migrate_out_of_order` | Apply pending versions below the applied version | `false` |
@@ -351,7 +351,7 @@ Relative SSH key paths are resolved from the configuration file's directory inst
 
 Once configured, [write your first SQL migration](./sql-migrations) or set [script execution limits](./script-transactions).
 
-## Remote migration directories
+## Remote migration directories {#remote-migration-directories}
 
 Set `migration_source` to a GitHub directory such as `github://acme/payments/db/migrations#v1.8.0`, or to an S3 prefix such as `s3://acme-releases/payments/v1.8.0/migrations/`. GitHub accepts a branch, tag or commit SHA. Pin a commit for reproducible deployments. Upload the complete S3 directory before pointing deployments to it, then keep that release prefix immutable.
 
@@ -396,3 +396,33 @@ github:
 The CLI runs Git and OpenSSH from PATH and reads the account's SSH configuration, agent and known hosts. Preconfigure trust for the GitHub host so verification can run non-interactively. If you normally use `git@github-work:acme/payments.git`, add `ssh: {host: github-work}` under `github`. The alias must resolve to `github.com` or `ssh.github.com`. No GitHub API token is needed.
 
 `MIGRATE_GITHUB_TRANSPORT=ssh` overrides the file setting for one deployment. The default transport is `api`. ZIP/tree mode and archive limits apply to API downloads. SSH shallow-fetches the requested ref into a temporary bare repository and reads the selected directory's original blobs, including files omitted from ZIP exports. Size the temporary disk for the fetched commit, which can include files outside the selected directory.
+
+## Apply a GitHub release and audit the result {#source-and-hook-example}
+
+In an empty directory, save the following as `migration_config.yml`. The public repository’s `v1.9.0` tag contains three SQLite migrations. Use a CLI with remote source support (v1.10.0 or later). The default ZIP transport can read this public source anonymously.
+
+```yaml
+dialect: sqlite
+data_source_name: ./demo.sqlite
+migration_source: "github://exc-works/migrate/integrationtest/testdata_sqlite#v1.9.0"
+hooks:
+  after_up:
+    - name: audit account count
+      sql: hooks/audit.sql
+```
+
+Next to the configuration file, create a `hooks` directory and save the following as `hooks/audit.sql`. The migrations come from the selected release. The audit SQL ships with the deployment configuration.
+
+```sql
+CREATE TABLE IF NOT EXISTS deployment_audit (account_count INTEGER NOT NULL);
+INSERT INTO deployment_audit (account_count) SELECT COUNT(*) FROM accounts;
+```
+
+```sh
+migrate create
+migrate up --dry-run
+migrate up
+migrate status --output json
+```
+
+The dry run lists three migrations and the audit hook. After `up`, the status output shows all three versions applied. In `demo.sqlite`, `SELECT account_count FROM deployment_audit;` returns one row with the value `2`. Running `up` again leaves that row count unchanged because an empty plan runs no hooks. With `data_sources`, the targets share the download and each runs its own plan and hooks.

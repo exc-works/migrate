@@ -12,6 +12,14 @@ hero:
       text: Explore the documentation
       link: ./guide
 features:
+  - title: "Choose where migrations live"
+    details: "Read a local directory, a GitHub release or an S3 prefix once per deployment. Each target applies its own pending versions."
+    link: "./configuration#remote-migration-directories"
+    linkText: "Choose a migration source"
+  - title: "Run lifecycle hooks"
+    details: "Check a backfill before its step commits, audit a completed run or report a failure from a hook."
+    link: "./configuration#lifecycle-hooks"
+    linkText: "Use lifecycle hooks"
   - title: Many databases, one tool
     details: Use PostgreSQL, MySQL, MariaDB, SQLite, Oracle, SQL Server, ClickHouse, TiDB and Redshift.
     link: ./databases

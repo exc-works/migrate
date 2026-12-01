@@ -12,6 +12,14 @@ hero:
       text: "ドキュメントを読む"
       link: ./guide
 features:
+  - title: "マイグレーションの取得元"
+    details: "ローカルディレクトリ、GitHub のリリース、S3 プレフィックスから一度読み込み、各データベースに未適用のバージョンを反映します。"
+    link: "./configuration#remote-migration-directories"
+    linkText: "取得元を設定する"
+  - title: "ライフサイクルフック"
+    details: "コミット前のデータ検証、完了後の監査記録、失敗時の通知をフックで実行できます。"
+    link: "./configuration#lifecycle-hooks"
+    linkText: "フックを設定する"
   - title: "さまざまなデータベースに対応"
     details: "PostgreSQL、MySQL、MariaDB、SQLite、Oracle、SQL Server、ClickHouse、TiDB、Redshift に対応。"
     link: "./databases"

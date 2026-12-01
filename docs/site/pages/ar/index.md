@@ -12,6 +12,14 @@ hero:
       text: "اقرأ الوثائق"
       link: ./guide
 features:
+  - title: "اختيار مصدر الترحيلات"
+    details: "اقرأ الملفات مرة واحدة من مجلد محلي أو إصدار على GitHub أو بادئة في S3. تطبّق كل قاعدة بيانات الإصدارات المعلّقة لديها."
+    link: "./configuration#remote-migration-directories"
+    linkText: "إعداد المصدر"
+  - title: "إجراءات دورة حياة الترحيل"
+    details: "تحقّق من البيانات قبل تثبيت المعاملة، أو سجّل نجاح النشر، أو أرسل إشعارًا عند الفشل."
+    link: "./configuration#lifecycle-hooks"
+    linkText: "إعداد الإجراءات"
   - title: "قواعد متعددة وأداة واحدة"
     details: "دعم PostgreSQL وMySQL وMariaDB وSQLite وOracle وSQL Server وClickHouse وTiDB وRedshift."
     link: "./databases"

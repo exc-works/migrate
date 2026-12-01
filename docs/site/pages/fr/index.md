@@ -12,6 +12,14 @@ hero:
       text: "Lire la documentation"
       link: ./guide
 features:
+  - title: "Choisir la source des migrations"
+    details: "Lisez un dossier local, une version sur GitHub ou un préfixe S3 une fois par déploiement. Chaque base applique les versions qui lui manquent."
+    link: "./configuration#remote-migration-directories"
+    linkText: "Configurer la source"
+  - title: "Hooks du cycle de vie"
+    details: "Vérifiez les données avant le commit, consignez un déploiement réussi ou signalez un échec."
+    link: "./configuration#lifecycle-hooks"
+    linkText: "Configurer les hooks"
   - title: "De nombreuses bases, un seul outil"
     details: "PostgreSQL, MySQL, MariaDB, SQLite, Oracle, SQL Server, ClickHouse, TiDB et Redshift."
     link: "./databases"

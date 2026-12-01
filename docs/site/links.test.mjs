@@ -92,7 +92,7 @@ test('localized homepages and onboarding examples match the complete site', () =
   for (const language of languages) {
     const home = read(`${language.prefix}index.md`)
     assert.ok(home.split(String.fromCharCode(10)).includes('layout: home'))
-    assert.equal(home.split(String.fromCharCode(10)).filter(line => line.startsWith('  - title:')).length, 6, language.key)
+    assert.equal(home.split(String.fromCharCode(10)).filter(line => line.startsWith('  - title:')).length, 8, language.key)
     for (const slug of topicSlugs) {
       const content = read(`${language.prefix}${slug}.md`)
       assert.match(content, /^# /, `${language.key}/${slug}`)
