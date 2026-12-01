@@ -349,4 +349,12 @@ SSH 私钥等文件的相对路径则从配置文件所在目录查找。
 
 私有 GitHub 仓库通过环境变量 `GITHUB_TOKEN` 授权。同仓库 Actions 使用 `contents: read` 并向迁移步骤传入 `github.token`；跨私有仓库使用具备目标仓库读取权限的 GitHub App 安装令牌或细粒度 PAT。S3 通过 AWS SDK 的默认凭据链读取工作负载角色或本地 profile，并需要配置 region。角色需要限定前缀的 `s3:ListBucket` 和对象的 `s3:GetObject`，使用客户管理的 KMS 密钥时还需解密权限。
 
-每次命令在连接数据库前准备一份文件，供全部目标库共享。相对 import 可使用目录内的辅助模块，CLI 所需 npm 依赖可在发布前打包。请在本地工作副本中生成新迁移。读取时限为 5 分钟，最多 10,000 个条目，单文件上限 16 MiB，文件内容总计上限 64 MiB。
+每次命令在连接数据库前准备一份文件，供全部目标库共享。相对 import 可使用目录内的辅助模块，CLI 所需 npm 依赖可在发布前打包。请在本地工作副本中生成新迁移。读取时限为 5 分钟，最多 10,000 个条目，单文件上限 16 MiB，文件内容总计默认上限为 64 MiB。
+
+GitHub 与 S3 共用总量配置。将 YAML 或 JSON 中的 `migration_source_max_total_bytes` 设为 `134217728` 即可允许 128 MiB。也可以在部署时覆盖配置文件：
+
+```sh
+MIGRATE_SOURCE_MAX_TOTAL_BYTES=134217728 migrate up
+```
+
+取值为非负整数字节数。设置为 0 会选用默认的 64 MiB，包括通过环境变量覆盖时。

@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"path"
@@ -14,9 +15,9 @@ import (
 )
 
 const (
-	MaxEntries = 10000
-	MaxFile    = 16 << 20
-	maxTotal   = 64 << 20
+	MaxEntries      = 10000
+	MaxFile         = 16 << 20
+	defaultMaxTotal = 64 << 20
 )
 
 func ValidPath(name string) bool {
@@ -24,16 +25,26 @@ func ValidPath(name string) bool {
 }
 
 type Builder struct {
-	data    bytes.Buffer
-	archive *zip.Writer
-	files   map[string]bool // true for regular files, false for ancestor directories
-	total   int64
+	data     bytes.Buffer
+	archive  *zip.Writer
+	files    map[string]bool // true for regular files, false for ancestor directories
+	total    int64
+	maxTotal int64
 }
 
-func New() *Builder {
-	b := &Builder{files: make(map[string]bool)}
+func New(maxTotal int64) (*Builder, error) {
+	if maxTotal < 0 {
+		return nil, errors.New("MaxTotalBytes must be non-negative")
+	}
+	if maxTotal == 0 {
+		maxTotal = defaultMaxTotal
+	}
+	b := &Builder{
+		files:    make(map[string]bool),
+		maxTotal: maxTotal,
+	}
 	b.archive = zip.NewWriter(&b.data)
-	return b
+	return b, nil
 }
 
 func (b *Builder) Add(name string, r io.Reader) error {
@@ -60,13 +71,16 @@ func (b *Builder) Add(name string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	limit := min(int64(MaxFile), maxTotal-b.total)
+	limit := min(int64(MaxFile), b.maxTotal-b.total)
 	n, err := io.Copy(f, io.LimitReader(r, limit+1))
 	if err != nil {
 		return errors.New("read snapshot content failed")
 	}
 	if n > limit {
-		return errors.New("snapshot byte limit exceeded")
+		if n > b.maxTotal-b.total {
+			return fmt.Errorf("migration source exceeds %d total bytes; increase MaxTotalBytes (CLI: migration_source_max_total_bytes or MIGRATE_SOURCE_MAX_TOTAL_BYTES)", b.maxTotal)
+		}
+		return fmt.Errorf("migration source file exceeds %d bytes", MaxFile)
 	}
 	b.total += n
 	return nil

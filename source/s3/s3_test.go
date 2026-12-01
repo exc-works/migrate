@@ -40,7 +40,7 @@ func (c *pages) GetObject(_ context.Context, in *sdk.GetObjectInput, _ ...func(*
 
 func TestOpenPrefix(t *testing.T) {
 	c := &pages{}
-	loc := Location{"bucket", "release"}
+	loc := Location{Bucket: "bucket", Prefix: "release"}
 	src, err := Open(context.Background(), c, loc)
 	if err != nil {
 		t.Fatal(err)

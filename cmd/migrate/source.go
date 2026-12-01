@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,16 +59,27 @@ func prepareSource(ctx context.Context, c *config.FileConfig) (source.MigrationS
 	if u == nil {
 		return source.DirectorySource{Directory: filepath.Join(c.WorkingDirectory, c.MigrationSource)}, nil
 	}
+	maxTotal := c.MigrationSourceMaxTotalBytes
+	if raw, ok := os.LookupEnv("MIGRATE_SOURCE_MAX_TOTAL_BYTES"); ok {
+		maxTotal, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || maxTotal < 0 {
+			return nil, errors.New("MIGRATE_SOURCE_MAX_TOTAL_BYTES must be a non-negative integer in bytes")
+		}
+	}
+	if maxTotal < 0 {
+		return nil, errors.New("migration_source_max_total_bytes must be a non-negative integer in bytes")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	dir := strings.TrimPrefix(u.Path, "/")
 	if u.Scheme == "github" {
 		repo, subdir, _ := strings.Cut(dir, "/")
 		return githubsource.Open(ctx, &http.Client{Transport: githubAuth(os.Getenv("GITHUB_TOKEN"))}, githubsource.Location{
-			Owner:     u.Host,
-			Repo:      repo,
-			Directory: strings.TrimSuffix(subdir, "/"),
-			Ref:       u.Fragment,
+			MaxTotalBytes: maxTotal,
+			Owner:         u.Host,
+			Repo:          repo,
+			Directory:     strings.TrimSuffix(subdir, "/"),
+			Ref:           u.Fragment,
 		})
 	}
 	if u.Fragment != "" {
@@ -78,7 +90,8 @@ func prepareSource(ctx context.Context, c *config.FileConfig) (source.MigrationS
 		return nil, errors.New("unable to load AWS configuration for migration source")
 	}
 	return s3source.Open(ctx, awss3.NewFromConfig(cfg), s3source.Location{
-		Bucket: u.Host,
-		Prefix: dir,
+		MaxTotalBytes: maxTotal,
+		Bucket:        u.Host,
+		Prefix:        dir,
 	})
 }

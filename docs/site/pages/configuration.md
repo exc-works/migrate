@@ -359,4 +359,12 @@ For a private GitHub repository, provide `GITHUB_TOKEN` in the process environme
 
 For S3, configure an AWS region and supply an IAM workload role or local AWS profile through the SDK default credential chain. Grant `s3:ListBucket` scoped by the release prefix and `s3:GetObject` on its objects. Customer-managed KMS keys also require decrypt permission.
 
-The CLI reads the whole directory before opening target databases, once per invocation. Relative JS/TS imports can use files under that directory. Prebundle npm dependencies for CLI deployments. Create new migration files in a local working copy. Source preparation allows five minutes, 10,000 entries, 16 MiB per file and 64 MiB of total file contents.
+The CLI reads the whole directory before opening target databases, once per invocation. Relative JS/TS imports can use files under that directory. Prebundle npm dependencies for CLI deployments. Create new migration files in a local working copy. Source preparation allows five minutes, 10,000 entries, 16 MiB per file and a default of 64 MiB of total file contents.
+
+For GitHub and S3, set `migration_source_max_total_bytes: 134217728` in YAML or the equivalent integer field in JSON to allow **128 MiB** across all files. A deployment can override the file setting for one command:
+
+```sh
+MIGRATE_SOURCE_MAX_TOTAL_BYTES=134217728 migrate up
+```
+
+Use a non-negative integer in bytes. Zero selects the 64 MiB default, including when supplied as an environment override.

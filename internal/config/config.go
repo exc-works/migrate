@@ -32,6 +32,9 @@ type FileConfig struct {
 	ScriptMaxRows     int                         `json:"script_max_rows,omitempty" yaml:"script_max_rows,omitempty"`
 	ScriptMaxBytes    int64                       `json:"script_max_bytes,omitempty" yaml:"script_max_bytes,omitempty"`
 
+	// MigrationSourceMaxTotalBytes sets the total content limit for remote directories.
+	MigrationSourceMaxTotalBytes int64 `json:"migration_source_max_total_bytes,omitempty" yaml:"migration_source_max_total_bytes,omitempty"`
+
 	// ErrorHookTimeout is the shared time limit for the hooks in an error phase.
 	// Zero lets the migration service use its default.
 	ErrorHookTimeout time.Duration `json:"-" yaml:"-" mapstructure:"error_hook_timeout"`

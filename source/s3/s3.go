@@ -15,6 +15,9 @@ import (
 type Location struct {
 	Bucket string
 	Prefix string
+
+	// MaxTotalBytes limits the combined size of the files. Zero uses 64 MiB.
+	MaxTotalBytes int64
 }
 
 type Client interface {
@@ -29,12 +32,16 @@ func Open(ctx context.Context, c Client, loc Location) (migrate.FSSource, error)
 	if c == nil || loc.Bucket == "" || strings.ContainsAny(loc.Bucket, "/:@") || !snapshot.ValidPath(prefix) {
 		return empty, errors.New("invalid S3 migration location")
 	}
+	b, err := snapshot.New(loc.MaxTotalBytes)
+	if err != nil {
+		return empty, err
+	}
 	prefix += "/"
 	input := &sdk.ListObjectsV2Input{
 		Bucket: aws.String(loc.Bucket),
 		Prefix: aws.String(prefix),
 	}
-	b := snapshot.New()
+
 	count := 0
 	seen := map[string]bool{}
 	for {

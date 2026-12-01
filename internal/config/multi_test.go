@@ -234,3 +234,22 @@ func TestExplicitLegacyFilenameUsesJSON(t *testing.T) {
 		t.Fatalf("legacy extension: %+v %v", cfg, err)
 	}
 }
+
+func TestSourceTotalBytesConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		want       int64
+		bad        bool
+	}{
+		{"config.yml", "migration_source_max_total_bytes: 134217728", 128 << 20, false},
+		{"config.json", `{"migration_source_max_total_bytes":134217728}`, 128 << 20, false},
+		{"config.yml", "migration_source_max_total_bytes: 0.5", 0, true},
+		{"config.json", `{"migration_source_max_total_bytes":0.5}`, 0, true},
+	} {
+		var cfg FileConfig
+		err := decodeConfig(tc.name, []byte(tc.data), &cfg, true)
+		if (err != nil) != tc.bad || cfg.MigrationSourceMaxTotalBytes != tc.want {
+			t.Errorf("%s: got %d, %v", tc.data, cfg.MigrationSourceMaxTotalBytes, err)
+		}
+	}
+}

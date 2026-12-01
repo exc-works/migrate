@@ -70,7 +70,7 @@ func TestRemoteCLIWorkflow(t *testing.T) {
 		}
 	}
 	write("single.json", config.FileConfig{Dialect: "sqlite", DataSourceName: sources["a"].DataSourceName})
-	write("multi.json", config.FileConfig{Dialect: "sqlite", DataSources: sources, MigrationSource: "s3://example/release/"})
+	write("multi.json", config.FileConfig{Dialect: "sqlite", DataSources: sources, MigrationSource: "s3://example/release/", MigrationSourceMaxTotalBytes: 1})
 	writeCLIFile(t, filepath.Join(dir, "migrations", "V1__init.sql"), local, 0600)
 	run := func(cfg string, args ...string) {
 		t.Helper()
@@ -79,8 +79,21 @@ func TestRemoteCLIWorkflow(t *testing.T) {
 			t.Fatalf("%v: %v %s", args, err, stderr)
 		}
 	}
+	// Exercise the file-only setting regardless of the caller's deployment environment.
+	t.Setenv("MIGRATE_SOURCE_MAX_TOTAL_BYTES", "")
+	if err := os.Unsetenv("MIGRATE_SOURCE_MAX_TOTAL_BYTES"); err != nil {
+		t.Fatal(err)
+	}
 	run("multi.json", "create")
 	run("single.json", "up")
+	if _, _, err := runBatchTestCommand(context.Background(), dir, "--config", "multi.json", "up"); err == nil || !strings.Contains(err.Error(), "1 total bytes") {
+		t.Fatalf("file limit: %v", err)
+	}
+	t.Setenv("MIGRATE_SOURCE_MAX_TOTAL_BYTES", "bogus")
+	if _, _, err := runBatchTestCommand(context.Background(), dir, "--config", "multi.json", "up"); err == nil || !strings.Contains(err.Error(), "MIGRATE_SOURCE_MAX_TOTAL_BYTES") {
+		t.Fatalf("invalid override: %v", err)
+	}
+	t.Setenv("MIGRATE_SOURCE_MAX_TOTAL_BYTES", "134217728")
 	fail.Store(true)
 	if _, _, err := runBatchTestCommand(context.Background(), dir, "--config", "multi.json", "up"); err == nil {
 		t.Fatal("accepted failed download")

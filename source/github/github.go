@@ -21,6 +21,9 @@ type Location struct {
 	Repo      string
 	Directory string
 	Ref       string
+
+	// MaxTotalBytes limits the combined size of the files. Zero uses 64 MiB.
+	MaxTotalBytes int64
 }
 
 type entry struct {
@@ -55,6 +58,10 @@ func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSou
 	if client == nil || !snapshot.ValidPath(loc.Directory) || loc.Ref == "" || loc.Ref == "." || loc.Ref == ".." {
 		return empty, errors.New("invalid GitHub migration location")
 	}
+	b, err := snapshot.New(loc.MaxTotalBytes)
+	if err != nil {
+		return empty, err
+	}
 	r := reader{
 		client: *client,
 		base:   "https://api.github.com/repos/" + url.PathEscape(loc.Owner) + "/" + url.PathEscape(loc.Repo) + "/",
@@ -84,7 +91,7 @@ func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSou
 			return empty, errors.New("GitHub migration directory not found")
 		}
 	}
-	b := snapshot.New()
+
 	if err := r.walk(ctx, tree, "", b); err != nil {
 		return empty, err
 	}

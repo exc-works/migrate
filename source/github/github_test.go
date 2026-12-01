@@ -33,7 +33,7 @@ func TestOpenTreeBySHA(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(s))}, nil
 	})}
-	loc := Location{"example", "demo", "db", "release"}
+	loc := Location{Owner: "example", Repo: "demo", Directory: "db", Ref: "release"}
 	src, err := Open(context.Background(), client, loc)
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +42,11 @@ func TestOpenTreeBySHA(t *testing.T) {
 	if err != nil || string(got) != "SELECT 1;" {
 		t.Fatal(string(got), err)
 	}
+	loc.MaxTotalBytes = 1
+	if _, err := Open(context.Background(), client, loc); err == nil || !strings.Contains(err.Error(), "1 total bytes") {
+		t.Fatal(err)
+	}
+	loc.MaxTotalBytes = 0
 	responses["git/trees/"+dir] = `{"truncated":true,"tree":[]}`
 	if _, err = Open(context.Background(), client, loc); err == nil {
 		t.Fatal("accepted partial tree")

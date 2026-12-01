@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -70,6 +71,11 @@ func decodeConfig(path string, content []byte, cfg *FileConfig, expandEnv bool) 
 	}
 	if cfg.WorkingDirectory != "" {
 		reader.Set("working_directory", resolvedConfigValue(cfg.WorkingDirectory))
+	}
+	// mapstructure converts fractional numbers to integers by truncation.
+	// In particular, a fraction below one would silently select the default limit.
+	if n, ok := reader.Get("migration_source_max_total_bytes").(float64); ok && (math.Trunc(n) != n || n >= 1<<63 || n < 0) {
+		return errors.New("migration_source_max_total_bytes must be a non-negative integer in bytes")
 	}
 	options := configDecodeOptions(format, expandEnv)
 	err := reader.Unmarshal(cfg, options)

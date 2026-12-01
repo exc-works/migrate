@@ -104,3 +104,5 @@ func run(ctx context.Context) error {
 ## 远程迁移目录
 
 Go 调用方可导入 `github.com/exc-works/migrate/source/github` 或 `github.com/exc-works/migrate/source/s3`，调用 `Open(ctx, client, location)`，将返回的 `FSSource` 赋给 `migrate.Config.MigrationSource`。GitHub 使用带认证传输的 HTTP client，S3 使用 AWS SDK for Go v2 的 S3 client。用 context 控制下载时限，多个数据库可复用同一个结果。[调用示例](../go-library#load-a-remote-migration-directory)
+
+在 `github.Location` 或 `s3.Location` 中设置 `MaxTotalBytes: 128 << 20` 可将目录的总量上限设为 128 MiB。零值采用 64 MiB。直接调用 Go 库时上限由调用方传入。
