@@ -4,6 +4,7 @@ package s3
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -83,8 +84,14 @@ func Open(ctx context.Context, c Client, loc Location) (migrate.FSSource, error)
 			break
 		}
 		token := aws.ToString(page.NextContinuationToken)
-		if token == "" || seen[token] || len(seen) >= snapshot.MaxEntries {
-			return empty, errors.New("invalid S3 pagination")
+		switch {
+		case token == "":
+			return empty, errors.New("S3 reported more migration objects but omitted the continuation token")
+		case seen[token]:
+			return empty, errors.New("S3 repeated a continuation token while listing migration objects")
+		case len(seen) >= snapshot.MaxEntries:
+			// The first page is fetched without a continuation token.
+			return empty, fmt.Errorf("S3 migration listing still has more results after %d pages; use a more specific migration prefix", len(seen)+1)
 		}
 		seen[token] = true
 		input.ContinuationToken = page.NextContinuationToken
