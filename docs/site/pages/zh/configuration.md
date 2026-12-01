@@ -371,4 +371,4 @@ github:
 
 仓库很大而迁移目录较小时，可将 `github.mode` 设为 `tree` 以逐个读取所选文件。单次部署可运行 `MIGRATE_GITHUB_SOURCE_MODE=tree migrate up`。
 
-ZIP 模式一次下载固定提交的整个仓库，按 Git 文件清单校验所选目录，在执行迁移前删除临时归档。归档下载上限默认 256 MiB，可通过 `github.max_archive_bytes` 或优先的环境变量 `MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES` 按字节调整，零值采用默认值。所选目录仍有独立的条目数和解压后内容总量上限。如果 Git 归档属性会忽略或改写迁移文件，请使用 `tree` 模式。
+ZIP 模式一次下载固定提交的整个仓库，只读取归档里的指定目录，在执行迁移前删除临时归档。归档下载上限默认 256 MiB，可通过 `github.max_archive_bytes` 或优先的环境变量 `MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES` 按字节调整，零值采用默认值。所选目录仍有独立的条目数和解压后内容总量上限。ZIP 以归档内实际存在的文件及其内容为准，包括 Git 归档属性产生的省略或替换。需要提交中的原始文件时，显式使用 `tree`。

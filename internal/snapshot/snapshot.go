@@ -24,10 +24,18 @@ func ValidPath(name string) bool {
 	return name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\:\x00") && len(name) <= 4096
 }
 
+type entryKind uint8
+
+const (
+	implicitDirectory entryKind = iota
+	explicitDirectory
+	regularFile
+)
+
 type Builder struct {
 	data       bytes.Buffer
 	archive    *zip.Writer
-	files      map[string]bool // true for regular files, false for ancestor directories
+	files      map[string]entryKind
 	total      int64
 	maxTotal   int64
 	maxEntries int64
@@ -48,7 +56,7 @@ func New(maxTotal, maxEntries int64) (*Builder, error) {
 	}
 	b := &Builder{
 		maxEntries: maxEntries,
-		files:      make(map[string]bool),
+		files:      make(map[string]entryKind),
 		maxTotal:   maxTotal,
 	}
 	b.archive = zip.NewWriter(&b.data)
@@ -61,22 +69,41 @@ func (b *Builder) EntryLimitError() error {
 	return fmt.Errorf("migration source exceeds %d entries; increase MaxEntries (CLI: migration_source_max_entries or MIGRATE_SOURCE_MAX_ENTRIES)", b.maxEntries)
 }
 
-func (b *Builder) Add(name string, r io.Reader) error {
+func (b *Builder) register(name string, kind entryKind) error {
 	if !ValidPath(name) {
 		return errors.New("invalid snapshot path")
 	}
-	if _, exists := b.files[name]; exists {
+	if prev, exists := b.files[name]; exists && !(prev == implicitDirectory && kind == explicitDirectory) {
 		return errors.New("duplicate or conflicting snapshot path")
 	}
 	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-		if b.files[dir] {
+		if parent, exists := b.files[dir]; exists {
+			if parent != regularFile {
+				break
+			}
 			return errors.New("file used as snapshot directory")
 		}
-		b.files[dir] = false
+		b.files[dir] = implicitDirectory
 	}
-	b.files[name] = true
+	b.files[name] = kind
 	if int64(len(b.files)) > b.maxEntries {
 		return b.EntryLimitError()
+	}
+	return nil
+}
+
+// AddDir preserves an explicit directory entry, including empty directories.
+func (b *Builder) AddDir(name string) error {
+	if err := b.register(name, explicitDirectory); err != nil {
+		return err
+	}
+	_, err := b.archive.Create(name + "/")
+	return err
+}
+
+func (b *Builder) Add(name string, r io.Reader) error {
+	if err := b.register(name, regularFile); err != nil {
+		return err
 	}
 	f, err := b.archive.CreateHeader(&zip.FileHeader{
 		Name:   name,
