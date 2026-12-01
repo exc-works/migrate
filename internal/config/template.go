@@ -18,6 +18,7 @@ const DefaultShardCount = 2
 type TemplateOptions struct {
 	Multi             bool
 	ShardCount        int // Zero selects DefaultShardCount for a multi-source template.
+	HookExamples      bool
 	SSH               bool
 	SSHHost           string
 	SSHPort           int
@@ -65,6 +66,9 @@ func BuildTemplate(options TemplateOptions) (FileConfig, error) {
 		return cfg, errors.New("shard count requires a multi-source template")
 	}
 	cfg.DataSourceName = "${DATABASE_DSN}"
+	if options.HookExamples {
+		cfg.Hooks = templateHookExamples()
+	}
 	if options.Multi {
 		count := options.ShardCount
 		if count == 0 {
@@ -81,8 +85,9 @@ func BuildTemplate(options TemplateOptions) (FileConfig, error) {
 	}
 	if !options.SSH {
 		if options != (TemplateOptions{
-			Multi:      options.Multi,
-			ShardCount: options.ShardCount,
+			Multi:        options.Multi,
+			ShardCount:   options.ShardCount,
+			HookExamples: options.HookExamples,
 		}) {
 			return cfg, errors.New("SSH and proxy options require --ssh-tunnel")
 		}
@@ -143,6 +148,61 @@ func templateValue(value, fallback string) string {
 	return value
 }
 
+func templateHookExamples() *HooksConfig {
+	return &HooksConfig{
+		BeforeUp: []HookConfig{{
+			Name:    "backup before applying",
+			Command: []string{"sh", "hooks/backup-before-up.sh"},
+		}},
+		BeforeEachUp: []HookConfig{{
+			Name: "check before applying a version",
+			SQL:  "hooks/before-each-up.sql",
+		}},
+		AfterEachUp: []HookConfig{{
+			Name:   "verify applied data",
+			Script: "hooks/verify-up.js",
+		}},
+		AfterEachUpError: []HookConfig{{
+			Name: "record apply step failure",
+			SQL:  "hooks/record-up-step-error.sql",
+		}},
+		AfterUp: []HookConfig{{
+			Name: "audit a successful apply run",
+			SQL:  "hooks/after-up.sql",
+		}},
+		AfterUpError: []HookConfig{{
+			Name:       "notify on apply failure",
+			Command:    []string{"sh", "notify.sh", "up"},
+			WorkingDir: "hooks",
+		}},
+		BeforeDown: []HookConfig{{
+			Name:    "backup before rolling back",
+			Command: []string{"sh", "hooks/backup-before-down.sh"},
+		}},
+		BeforeEachDown: []HookConfig{{
+			Name: "check before rolling back a version",
+			SQL:  "hooks/before-each-down.sql",
+		}},
+		AfterEachDown: []HookConfig{{
+			Name:   "verify restored data",
+			Script: "hooks/verify-down.js",
+		}},
+		AfterEachDownError: []HookConfig{{
+			Name: "record rollback step failure",
+			SQL:  "hooks/record-down-step-error.sql",
+		}},
+		AfterDown: []HookConfig{{
+			Name: "audit a successful rollback run",
+			SQL:  "hooks/after-down.sql",
+		}},
+		AfterDownError: []HookConfig{{
+			Name:       "notify on rollback failure",
+			Command:    []string{"sh", "notify.sh", "down"},
+			WorkingDir: "hooks",
+		}},
+	}
+}
+
 func RenderTemplate(cfg FileConfig, format string) ([]byte, error) {
 	if format == FormatJSON {
 		data, err := json.MarshalIndent(cfg, "", "  ")
@@ -156,12 +216,28 @@ func RenderTemplate(cfg FileConfig, format string) ([]byte, error) {
 		return nil, err
 	}
 	root.HeadComment = "Migration configuration. Set referenced environment variables before running migrations.\nInitialize variants: migrate new config --multi --shards 4 --ssh-tunnel --proxy socks5\nUse --ssh-auth private_key or --ssh-auth password for other authentication modes."
-	root.FootComment = "Script defaults: script_timeout: 5m, script_max_rows: 1000, script_max_bytes: 16777216.\nSSH defaults: connect_timeout: 10s, keepalive_interval: 15s, keepalive_timeout: 5s."
+	root.FootComment = "Script defaults: script_timeout: 5m, script_max_rows: 1000, script_max_bytes: 16777216.\n" +
+		"SSH defaults: connect_timeout: 10s, keepalive_interval: 15s, keepalive_timeout: 5s."
+	if cfg.Hooks == nil {
+		example, err := encodeTemplateYAML(struct {
+			Hooks *HooksConfig `yaml:"hooks"`
+		}{Hooks: templateHookExamples()})
+		if err != nil {
+			return nil, err
+		}
+		root.FootComment += "\n\nLifecycle hook examples. Prepare the files and uncomment the phases you need.\n" +
+			"SQL, script, and working_dir paths are relative to this file. Each hook can set a timeout such as 5s.\n" +
+			"error_hook_timeout: 30s\n" + strings.TrimSuffix(string(example), "\n")
+	}
 	annotateTemplate(&root)
+	return encodeTemplateYAML(&root)
+}
+
+func encodeTemplateYAML(value any) ([]byte, error) {
 	var output bytes.Buffer
 	encoder := yaml.NewEncoder(&output)
 	encoder.SetIndent(2)
-	if err := encoder.Encode(&root); err != nil {
+	if err := encoder.Encode(value); err != nil {
 		return nil, err
 	}
 	if err := encoder.Close(); err != nil {
@@ -177,6 +253,7 @@ func annotateTemplate(node *yaml.Node) {
 	comments := map[string]string{
 		"data_sources":         "All databases use the shared migration settings. Each database keeps its own history.",
 		"data_source_name":     "Driver DSN. Set the referenced environment variable; do not store credentials here.",
+		"hooks":                "Examples. Supply the files for the phases you need and remove the other examples before running migrations.",
 		"ssh_tunnel":           "Shared SSH defaults. A data-source SSH object replaces this whole object.",
 		"schema_name":          "Migration history table name (default: migration_schema).",
 		"dialect":              "Database dialect (default: postgres).",

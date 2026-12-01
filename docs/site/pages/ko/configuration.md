@@ -175,35 +175,114 @@ migrate status --output json
 
 ## 수명 주기 훅 설정 {#lifecycle-hooks}
 
-YAML 또는 JSON 설정의 최상위에 `hooks`를 추가하면 마이그레이션 전후에 검사나 알림을 실행할 수 있습니다. 다음은 YAML 예시입니다.
+수명 주기 훅은 `migrate up` 또는 `migrate down`의 지정된 시점에 작업을 실행합니다. 실행 준비, 커밋 전 데이터 검증, 결과 알림에 사용할 수 있습니다.
+
+`migrate new config`의 기본 YAML에는 12개 단계의 주석 예제가 포함됩니다. 수정 가능한 JSON 예제는 `migrate new config --format json --hook-examples`로 생성합니다. 필요한 단계만 남기고 마이그레이션 전에 파일을 준비합니다.
+
+### 각 훅이 실행되는 시점
+
+| 설정 키 | 실행 시점 |
+| --- | --- |
+| `before_up` | 계획이 준비된 후 첫 마이그레이션 전. 백업 등에 사용할 수 있습니다. |
+| `before_each_up` | 트랜잭션이나 연결이 준비된 후 각 마이그레이션 적용 전. |
+| `after_each_up` | 마이그레이션 본문 성공 후 이력 기록 및 단계 커밋 전. |
+| `after_each_up_error` | 본문, `after_each_up`, 이력 기록 또는 커밋 실패나 취소 후 정리가 끝난 시점. |
+| `after_up` | 모든 마이그레이션의 커밋 후. 감사 로그나 성공 알림에 사용할 수 있습니다. |
+| `after_up_error` | `before_up` 성공 후 적용 단계가 실패하거나 취소된 때. `before_each_up` 실패를 포함합니다. |
+| `before_down` | 롤백 계획이 준비된 후 첫 롤백 전. 백업 등에 사용할 수 있습니다. |
+| `before_each_down` | 트랜잭션이나 연결이 준비된 후 각 롤백 실행 전. |
+| `after_each_down` | 롤백 본문 성공 후 이력 삭제 및 단계 커밋 전. |
+| `after_each_down_error` | 본문, `after_each_down`, 이력 삭제 또는 커밋 실패나 취소 후 정리가 끝난 시점. |
+| `after_down` | 모든 롤백의 커밋 후. 감사 로그나 성공 알림에 사용할 수 있습니다. |
+| `after_down_error` | `before_down` 성공 후 롤백 단계가 실패하거나 취소된 때. `before_each_down` 실패를 포함합니다. |
+
+같은 단계의 훅은 설정에 적힌 순서대로 실행됩니다.
+
+계획이 비어 있으면 훅을 실행하지 않습니다. `before_up` 또는 `before_down`이 실패하면 첫 단계 전에 실행이 중단됩니다.
+
+각 예제는 `migrations/`에 대기 중인 마이그레이션이 있는 SQLite 프로젝트를 사용합니다. 설정은 하나씩 사용합니다. 예제를 합치려면 각 단계를 하나의 `hooks` 섹션에 둡니다.
+
+### SQL로 성공한 실행 기록하기
+
+설정 파일 기준으로 SQL을 `hooks/audit-up.sql`에 저장합니다. `after_up`은 `up` 성공 후 감사 기록을 추가합니다. SQL 문은 세미콜론으로 끝냅니다.
 
 ```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
 hooks:
-  before_up:
-    - name: check database
-      sql: hooks/check.sql
+  after_up:
+    - name: record apply audit
+      sql: hooks/audit-up.sql
       timeout: 5s
 ```
 
-설정 파일이 있는 디렉터리에 `hooks/check.sql`을 만들고 `SELECT 1;`을 넣습니다. 그런 다음 대기 중인 마이그레이션을 미리 보고 적용합니다.
+```sql
+CREATE TABLE IF NOT EXISTS migration_audit (
+  run_kind TEXT NOT NULL,
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO migration_audit (run_kind) VALUES ('up');
+```
+
+### 스크립트로 데이터 보완 검증하기
+
+`V2__backfill_email.sql`은 모든 사용자의 `users.email`을 채웁니다. 스크립트를 `hooks/verify-email-backfill.js`에 저장합니다. 내보낸 동기 함수 `run(db, event)`가 버전을 확인하고 주소가 빠져 있으면 오류를 던집니다. 트랜잭션이 있는 단계는 롤백됩니다. `script`는 JS, TS, MJS를 지원합니다. `event`는 읽기 전용입니다.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+hooks:
+  after_each_up:
+    - name: verify email backfill
+      script: hooks/verify-email-backfill.js
+      timeout: 5s
+```
+
+```js
+export function run(db, event) {
+  if (event.version !== "2") return;
+
+  const missing = db.query("SELECT id FROM users WHERE email IS NULL LIMIT 1");
+  if (missing.length > 0) {
+    throw new Error("email backfill left NULL values");
+  }
+}
+```
+
+### 명령으로 마이그레이션 실패 보고하기
+
+셸 스크립트를 `hooks/notify.sh`에 저장합니다. `command` 배열은 `hooks` 디렉터리에서 `sh`를 시작합니다. 프로세스는 환경을 상속하고 `MIGRATE_VERSION`과 `MIGRATE_ERROR`를 받습니다. 알림을 보내려면 `printf`를 팀의 알림 명령으로 바꿉니다.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+error_hook_timeout: 30s
+hooks:
+  after_up_error:
+    - name: report failure
+      command: ["sh", "notify.sh"]
+      working_dir: hooks
+      timeout: 10s
+```
 
 ```sh
+#!/bin/sh
+printf 'Migration %s failed: %s\n' "${MIGRATE_VERSION:-unknown}" "$MIGRATE_ERROR" >&2
+```
+
+### 예제 미리 보기 및 실행
+
+```sh
+migrate create
 migrate up --dry-run
 migrate up
 ```
 
 `--dry-run`은 성공 경로의 훅을 표시하며 미리 보기 중에는 훅을 실행하지 않습니다. `data_sources`를 사용하면 각 데이터베이스가 훅을 독립적으로 실행합니다.
-
-같은 단계의 훅은 설정에 적힌 순서대로 실행됩니다.
-
-| 범위 | `up` | `down` |
-| --- | --- | --- |
-| 전체 실행 | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
-| 개별 마이그레이션 | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
-
-- `sql`은 독립된 `.sql` 파일을 실행합니다. 문장은 세미콜론으로 끝냅니다.
-- `script`는 동기 함수 `run(db, event)`를 내보내는 JS, TS, MJS 파일을 실행합니다. `event`는 읽기 전용입니다.
-- `command`는 `["./scripts/notify.sh", "up"]` 같은 인수 배열을 받습니다. 실행 환경을 상속하며 `working_dir`로 작업 디렉터리를 정할 수 있습니다.
 
 SQL과 스크립트의 상대 경로 및 명령의 `working_dir`는 설정 파일이 있는 디렉터리를 기준으로 합니다. 훅마다 실행 방식을 하나만 지정합니다. `timeout`(예: `5s`)은 개별 훅의 실행 시간을 제한합니다. `error_hook_timeout`은 각 오류 단계의 전체 시간 제한이며 기본값은 `30s`입니다.
 

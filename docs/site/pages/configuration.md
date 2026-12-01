@@ -219,35 +219,114 @@ After a failure, inspect that database's data and history before retrying.
 
 ## Run lifecycle hooks {#lifecycle-hooks}
 
-Add a top-level `hooks` section to your YAML or JSON configuration to run checks or notifications around migrations. This example uses YAML.
+A lifecycle hook runs a task at a specific point in `migrate up` or `migrate down`. Use hooks to prepare a run, check a migration before it commits, or report the outcome.
+
+`migrate new config` includes commented examples for all 12 phases in YAML. To generate an editable JSON example, run `migrate new config --format json --hook-examples`. Keep the phases you need and supply the referenced files before running migrations.
+
+### When each hook runs
+
+| Configuration key | When it runs |
+| --- | --- |
+| `before_up` | After the plan is ready and before the first migration. Use it for a backup or a run-wide check. |
+| `before_each_up` | Before applying each migration, after its transaction or connection is ready. |
+| `after_each_up` | After the migration body succeeds and before the history record is written and the step commits. |
+| `after_each_up_error` | After cleanup if the migration body, its `after_each_up` hook, the history write, or commit fails or is canceled. |
+| `after_up` | After all migrations in the run commit. Use it to audit or announce success. |
+| `after_up_error` | After an apply step fails or is canceled once `before_up` succeeds. This includes failure in `before_each_up`. |
+| `before_down` | After the rollback plan is ready and before the first rollback. Use it for a backup or a run-wide check. |
+| `before_each_down` | Before rolling back each migration, after its transaction or connection is ready. |
+| `after_each_down` | After the rollback body succeeds and before its history record is removed and the step commits. |
+| `after_each_down_error` | After cleanup if the rollback body, its `after_each_down` hook, the history removal, or commit fails or is canceled. |
+| `after_down` | After all rollbacks in the run commit. Use it to audit or announce success. |
+| `after_down_error` | After a rollback step fails or is canceled once `before_down` succeeds. This includes failure in `before_each_down`. |
+
+Hooks in the same phase run in configuration order.
+
+An empty plan runs no hooks. A failure in `before_up` or `before_down` stops the run before the first step.
+
+Each example uses a SQLite project with pending migrations in `migrations/`. Use one configuration at a time. To combine examples, put their phase keys inside a single `hooks` section.
+
+### SQL example for recording a successful run
+
+To record a successful `up`, configure `after_up` and save the SQL below as `hooks/audit-up.sql` next to the configuration. The hook file runs as standalone SQL with semicolon-terminated statements.
 
 ```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
 hooks:
-  before_up:
-    - name: check database
-      sql: hooks/check.sql
+  after_up:
+    - name: record apply audit
+      sql: hooks/audit-up.sql
       timeout: 5s
 ```
 
-Put `SELECT 1;` in `hooks/check.sql`, then preview and apply a pending migration.
+```sql
+CREATE TABLE IF NOT EXISTS migration_audit (
+  run_kind TEXT NOT NULL,
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO migration_audit (run_kind) VALUES ('up');
+```
+
+### Script example for checking a data backfill
+
+Suppose `V2__backfill_email.sql` should fill `users.email` for every user. Save the script as `hooks/verify-email-backfill.js`. A hook script exports a synchronous `run(db, event)` function. It reads the version from `event` and throws if rows are still missing email. In a transactional step the check rolls back that step. The `script` field accepts JS, TS, and MJS. The hook event is read-only.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+hooks:
+  after_each_up:
+    - name: verify email backfill
+      script: hooks/verify-email-backfill.js
+      timeout: 5s
+```
+
+```js
+export function run(db, event) {
+  if (event.version !== "2") return;
+
+  const missing = db.query("SELECT id FROM users WHERE email IS NULL LIMIT 1");
+  if (missing.length > 0) {
+    throw new Error("email backfill left NULL values");
+  }
+}
+```
+
+### Command example for reporting a failure
+
+To report a failed migration, save the shell script below as `hooks/notify.sh`. The `command` array starts `sh` explicitly, with `hooks` as its working directory. The child process inherits its environment and receives `MIGRATE_VERSION` and the sanitized `MIGRATE_ERROR`. Replace `printf` with your team's notification command to send an alert.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+error_hook_timeout: 30s
+hooks:
+  after_up_error:
+    - name: report failure
+      command: ["sh", "notify.sh"]
+      working_dir: hooks
+      timeout: 10s
+```
 
 ```sh
+#!/bin/sh
+printf 'Migration %s failed: %s\n' "${MIGRATE_VERSION:-unknown}" "$MIGRATE_ERROR" >&2
+```
+
+### Preview and run the examples
+
+```sh
+migrate create
 migrate up --dry-run
 migrate up
 ```
 
 `--dry-run` lists hooks on the success path without running them. With `data_sources`, each database runs the configured hooks independently.
-
-Hooks in the same phase run in configuration order.
-
-| Scope | `up` | `down` |
-| --- | --- | --- |
-| Entire run | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
-| Individual migration | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
-
-- `sql` runs a standalone `.sql` file. Use semicolon-terminated statements.
-- `script` runs a JS, TS, or MJS file that exports the synchronous function `run(db, event)`. The event is read-only.
-- `command` takes an argument array such as `["./scripts/notify.sh", "up"]`. The command inherits the environment. Use `working_dir` to set its working directory.
 
 Resolve relative SQL and script paths and `command`'s `working_dir` from the configuration file's directory. Each hook takes one executor. Set `timeout`, such as `5s`, to limit a hook. `error_hook_timeout` limits each error phase and defaults to `30s`.
 

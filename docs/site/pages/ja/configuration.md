@@ -175,35 +175,114 @@ migrate status --output json
 
 ## ライフサイクルフックを設定する {#lifecycle-hooks}
 
-YAML または JSON 設定の最上位に `hooks` を追加すると、マイグレーションの前後に確認や通知を実行できます。次は YAML の例です。
+ライフサイクルフックは `migrate up` や `migrate down` の指定した時点で処理を実行します。事前準備、コミット前のデータ検査、結果の通知に使えます。
+
+`migrate new config` で生成する YAML には全 12 フェーズのコメント例が含まれます。編集用の JSON 例は `migrate new config --format json --hook-examples` で生成できます。使うフェーズだけを残し、実行前に対応するファイルを用意します。
+
+### 各フックの実行タイミング
+
+| 設定キー | 実行タイミング |
+| --- | --- |
+| `before_up` | 計画の準備後、最初の移行前。バックアップなどに使えます。 |
+| `before_each_up` | トランザクションや接続の準備後、各移行の適用前。 |
+| `after_each_up` | 移行本体の成功後、履歴の記録とコミット前。 |
+| `after_each_up_error` | 移行本体、`after_each_up`、履歴の記録、コミットの失敗やキャンセル後、後処理が完了した時点。 |
+| `after_up` | すべての移行のコミット後。監査や成功通知に使えます。 |
+| `after_up_error` | `before_up` の成功後にステップが失敗またはキャンセルされたとき。`before_each_up` の失敗も含みます。 |
+| `before_down` | ロールバック計画の準備後、最初のロールバック前。バックアップなどに使えます。 |
+| `before_each_down` | トランザクションや接続の準備後、各ロールバックの実行前。 |
+| `after_each_down` | ロールバック本体の成功後、履歴の削除とコミット前。 |
+| `after_each_down_error` | ロールバック本体、`after_each_down`、履歴の削除、コミットの失敗やキャンセル後、後処理が完了した時点。 |
+| `after_down` | すべてのロールバックのコミット後。監査や成功通知に使えます。 |
+| `after_down_error` | `before_down` の成功後にステップが失敗またはキャンセルされたとき。`before_each_down` の失敗も含みます。 |
+
+同じフェーズのフックは設定に記載した順序で実行されます。
+
+計画が空の場合はフックを実行しません。`before_up` または `before_down` が失敗すると最初のステップの前に停止します。
+
+各例は `migrations/` に保留中の移行がある SQLite プロジェクトを使います。設定は一つずつ使います。例を組み合わせる場合、フェーズを一つの `hooks` にまとめます。
+
+### SQL で成功した実行を記録する
+
+設定ファイルを基準に SQL を `hooks/audit-up.sql` として保存します。`after_up` は `up` の成功後に監査記録を書き込みます。SQL 文はセミコロンで終えます。
 
 ```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
 hooks:
-  before_up:
-    - name: check database
-      sql: hooks/check.sql
+  after_up:
+    - name: record apply audit
+      sql: hooks/audit-up.sql
       timeout: 5s
 ```
 
-設定ファイルのあるディレクトリに `hooks/check.sql` を作成して `SELECT 1;` を記述します。次に保留中のマイグレーションをプレビューして適用します。
+```sql
+CREATE TABLE IF NOT EXISTS migration_audit (
+  run_kind TEXT NOT NULL,
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO migration_audit (run_kind) VALUES ('up');
+```
+
+### スクリプトで既存データの補完を検査する
+
+`V2__backfill_email.sql` で全ユーザーの `users.email` を補完する例です。スクリプトを `hooks/verify-email-backfill.js` として保存します。同期関数 `run(db, event)` でバージョンを識別し、メールアドレスが未入力の行があれば例外を投げます。トランザクション内のステップはロールバックされます。 `script` は JS、TS、MJS に対応します。`event` は読み取り専用です。
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+hooks:
+  after_each_up:
+    - name: verify email backfill
+      script: hooks/verify-email-backfill.js
+      timeout: 5s
+```
+
+```js
+export function run(db, event) {
+  if (event.version !== "2") return;
+
+  const missing = db.query("SELECT id FROM users WHERE email IS NULL LIMIT 1");
+  if (missing.length > 0) {
+    throw new Error("email backfill left NULL values");
+  }
+}
+```
+
+### コマンドで移行の失敗を報告する
+
+シェルスクリプトを `hooks/notify.sh` として保存します。`command` の配列で `hooks` ディレクトリから `sh` を起動します。プロセスは親の環境を継承し、`MIGRATE_VERSION` と `MIGRATE_ERROR` を受け取ります。通知を送る場合は `printf` をチームの通知コマンドに置き換えます。
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+error_hook_timeout: 30s
+hooks:
+  after_up_error:
+    - name: report failure
+      command: ["sh", "notify.sh"]
+      working_dir: hooks
+      timeout: 10s
+```
 
 ```sh
+#!/bin/sh
+printf 'Migration %s failed: %s\n' "${MIGRATE_VERSION:-unknown}" "$MIGRATE_ERROR" >&2
+```
+
+### 例をプレビューして実行する
+
+```sh
+migrate create
 migrate up --dry-run
 migrate up
 ```
 
 `--dry-run` は正常に進んだ場合のフックを表示します。フックは実行しません。`data_sources` を使う場合、各データベースが個別にフックを実行します。
-
-同じフェーズのフックは設定に記載した順序で実行されます。
-
-| 範囲 | `up` | `down` |
-| --- | --- | --- |
-| 実行全体 | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
-| マイグレーションごと | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
-
-- `sql` は独立した `.sql` ファイルを実行します。文はセミコロンで終えます。
-- `script` は同期関数 `run(db, event)` をエクスポートする JS、TS、MJS ファイルを実行します。`event` は読み取り専用です。
-- `command` には `["./scripts/notify.sh", "up"]` のように引数の配列を指定します。親プロセスの環境を継承し、`working_dir` で作業ディレクトリを設定できます。
 
 SQL とスクリプトの相対パス、およびコマンドの `working_dir` は設定ファイルのディレクトリが基準です。フックごとに実行方法を一つ選びます。`timeout`（例 `5s`）で個別の時間を制限できます。各エラーフェーズ全体は `error_hook_timeout` で制限され、既定値は `30s` です。
 

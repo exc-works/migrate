@@ -175,35 +175,114 @@ migrate status --output json
 
 ## Настроить хуки жизненного цикла {#lifecycle-hooks}
 
-Добавьте `hooks` на верхний уровень конфигурации YAML или JSON, чтобы выполнять проверки или отправлять уведомления во время миграций. Пример использует YAML.
+Хук жизненного цикла выполняет задачу в определённый момент `migrate up` или `migrate down`. Он позволяет подготовить запуск, проверить данные перед фиксацией или сообщить результат.
+
+`migrate new config` создаёт YAML с закомментированными примерами для всех 12 фаз. Для редактируемого JSON выполните `migrate new config --format json --hook-examples`. Оставьте нужные фазы и подготовьте их файлы перед запуском миграций.
+
+### Когда выполняется каждый хук
+
+| Ключ конфигурации | Момент выполнения |
+| --- | --- |
+| `before_up` | После подготовки плана и до первой миграции, например для резервного копирования. |
+| `before_each_up` | Перед каждой миграцией, когда готовы её транзакция или соединение. |
+| `after_each_up` | После выполнения миграции, перед записью в историю и фиксацией шага. |
+| `after_each_up_error` | После очистки при сбое или отмене миграции, `after_each_up`, записи истории или фиксации. |
+| `after_up` | После фиксации всех миграций, например для аудита или уведомления. |
+| `after_up_error` | При сбое или отмене шага после успешного `before_up`, включая сбой `before_each_up`. |
+| `before_down` | После подготовки плана отката и до его первого шага, например для резервного копирования. |
+| `before_each_down` | Перед каждым откатом, когда готовы его транзакция или соединение. |
+| `after_each_down` | После выполнения отката, перед удалением записи истории и фиксацией шага. |
+| `after_each_down_error` | После очистки при сбое или отмене отката, `after_each_down`, удаления истории или фиксации. |
+| `after_down` | После фиксации всех шагов отката, например для аудита или уведомления. |
+| `after_down_error` | При сбое или отмене шага отката после успешного `before_down`, включая сбой `before_each_down`. |
+
+Хуки одной фазы выполняются в порядке, заданном в конфигурации.
+
+При пустом плане хуки не выполняются. Сбой `before_up` или `before_down` останавливает запуск до первого шага.
+
+В каждом примере используется проект SQLite с ожидающими миграциями в `migrations/`. Используйте одну конфигурацию за раз. Для сочетания примеров объедините фазы в одном разделе `hooks`.
+
+### Записать успешный запуск с помощью SQL
+
+Сохраните SQL в `hooks/audit-up.sql` относительно файла конфигурации. `after_up` записывает событие аудита после успешного `up`. Завершайте каждый оператор точкой с запятой.
 
 ```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
 hooks:
-  before_up:
-    - name: check database
-      sql: hooks/check.sql
+  after_up:
+    - name: record apply audit
+      sql: hooks/audit-up.sql
       timeout: 5s
 ```
 
-Рядом с файлом конфигурации создайте `hooks/check.sql` и запишите в него `SELECT 1;`. Затем просмотрите план и примените ожидающую миграцию.
+```sql
+CREATE TABLE IF NOT EXISTS migration_audit (
+  run_kind TEXT NOT NULL,
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO migration_audit (run_kind) VALUES ('up');
+```
+
+### Проверить заполнение данных скриптом
+
+`V2__backfill_email.sql` должен заполнить `users.email` для всех пользователей. Сохраните скрипт в `hooks/verify-email-backfill.js`. Экспортируемая синхронная функция `run(db, event)` читает версию и сообщает об ошибке, если адреса пропущены. Транзакционный шаг откатывается. `script` поддерживает JS, TS и MJS. Объект `event` доступен только для чтения.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+hooks:
+  after_each_up:
+    - name: verify email backfill
+      script: hooks/verify-email-backfill.js
+      timeout: 5s
+```
+
+```js
+export function run(db, event) {
+  if (event.version !== "2") return;
+
+  const missing = db.query("SELECT id FROM users WHERE email IS NULL LIMIT 1");
+  if (missing.length > 0) {
+    throw new Error("email backfill left NULL values");
+  }
+}
+```
+
+### Сообщить о сбое с помощью команды
+
+Сохраните скрипт в `hooks/notify.sh`. Массив `command` запускает `sh` в каталоге `hooks`. Процесс наследует окружение и получает `MIGRATE_VERSION` и `MIGRATE_ERROR`. Для отправки предупреждения замените `printf` командой уведомления команды.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+error_hook_timeout: 30s
+hooks:
+  after_up_error:
+    - name: report failure
+      command: ["sh", "notify.sh"]
+      working_dir: hooks
+      timeout: 10s
+```
 
 ```sh
+#!/bin/sh
+printf 'Migration %s failed: %s\n' "${MIGRATE_VERSION:-unknown}" "$MIGRATE_ERROR" >&2
+```
+
+### Просмотреть план и запустить примеры
+
+```sh
+migrate create
 migrate up --dry-run
 migrate up
 ```
 
 `--dry-run` показывает хуки успешного сценария без их запуска. При использовании `data_sources` каждая база выполняет свои хуки независимо.
-
-Хуки одной фазы выполняются в порядке, заданном в конфигурации.
-
-| Область | `up` | `down` |
-| --- | --- | --- |
-| Весь запуск | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
-| Отдельная миграция | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
-
-- `sql` выполняет отдельный файл `.sql`. Завершайте операторы точкой с запятой.
-- `script` выполняет файл JS, TS или MJS, экспортирующий синхронную функцию `run(db, event)`. Объект события доступен только для чтения.
-- `command` принимает массив аргументов, например `["./scripts/notify.sh", "up"]`. Команда наследует окружение. Параметр `working_dir` задаёт рабочий каталог.
 
 Относительные пути к SQL и скриптам, а также `working_dir`, отсчитываются от каталога файла конфигурации. Для каждого хука выберите один способ выполнения. `timeout`, например `5s`, ограничивает время отдельного хука. `error_hook_timeout` ограничивает каждую фазу обработки ошибок, по умолчанию `30s`.
 

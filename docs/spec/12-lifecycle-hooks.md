@@ -213,6 +213,8 @@ type Hooks struct {
 
 在 `FileConfig` 中新增可选的 `error_hook_timeout` 与 `hooks`。YAML 与 JSON 使用一致的字段名，沿用各自的配置解码行为和现有的 `${ENV:default}` 环境变量展开规则。Hook 规则在解码后校验。
 
+`migrate new config` 生成的 YAML 包含 12 个阶段及 `sql`、`script`、`command` 的注释示例。默认 JSON 保持纯 JSON，省略 Hook 字段。指定 `--hook-examples` 可在任一格式中生成未注释的示例，运行迁移前需准备对应文件并删除不使用的条目。
+
 ```yaml
 dialect: postgres
 migration_source: migrations
