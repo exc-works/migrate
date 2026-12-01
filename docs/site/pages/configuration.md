@@ -355,7 +355,7 @@ Once configured, [write your first SQL migration](./sql-migrations) or set [scri
 
 Set `migration_source` to a GitHub directory such as `github://acme/payments/db/migrations#v1.8.0`, or to an S3 prefix such as `s3://acme-releases/payments/v1.8.0/migrations/`. GitHub accepts a branch, tag or commit SHA. Pin a commit for reproducible deployments. Upload the complete S3 directory before pointing deployments to it, then keep that release prefix immutable.
 
-For a private GitHub repository, provide `GITHUB_TOKEN` in the process environment. A GitHub Actions step can set `env: { GITHUB_TOKEN: "${{ github.token }}" }` with workflow permission `contents: read`. For a different private repository, inject an installation token or fine-grained token authorized for that repository. Public repositories can be read anonymously.
+For a private GitHub repository, provide `GITHUB_TOKEN` in the process environment. A GitHub Actions step can expose the `github.token` context as the step environment variable `GITHUB_TOKEN` with workflow permission `contents: read`. For a different private repository, inject an installation token or fine-grained token authorized for that repository. Public repositories can be read anonymously.
 
 For S3, configure an AWS region and supply an IAM workload role or local AWS profile through the SDK default credential chain. Grant `s3:ListBucket` scoped by the release prefix and `s3:GetObject` on its objects. Customer-managed KMS keys also require decrypt permission.
 
