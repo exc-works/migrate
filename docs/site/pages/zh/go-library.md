@@ -100,3 +100,13 @@ func run(ctx context.Context) error {
 
 更多可运行 API 示例见
 [example_test.go](https://github.com/exc-works/migrate/blob/main/example_test.go)。
+
+## 远程迁移目录
+
+Go 调用方可导入 `github.com/exc-works/migrate/source/github` 或 `github.com/exc-works/migrate/source/s3`，调用 `Open(ctx, client, location)`，将返回的 `FSSource` 赋给 `migrate.Config.MigrationSource`。GitHub 使用带认证传输的 HTTP client，S3 使用 AWS SDK for Go v2 的 S3 client。用 context 控制下载时限，多个数据库可复用同一个结果。[调用示例](../go-library#load-a-remote-migration-directory)
+
+在 `github.Location` 或 `s3.Location` 中设置 `MaxTotalBytes: 128 << 20` 可将目录的总量上限设为 128 MiB。零值采用 64 MiB。直接调用 Go 库时上限由调用方传入。
+
+GitHub 和 S3 的 `Location.MaxEntries` 均可调整条目数上限，例如 `MaxEntries: 50000`，零值采用默认的 10000。
+
+`github.Open` 默认一次下载固定提交的仓库归档。在 `github.Location` 中设置 `Mode: github.ModeTree` 可逐个获取所选文件。通过 `MaxArchiveBytes` 可调整默认 256 MiB 的下载上限。GitHub API 使用调用方的认证 client，向 `codeload.github.com` 下载归档时使用默认 HTTP transport 发起独立的 HTTPS 请求。快照使用归档中实际导出的目录内容。

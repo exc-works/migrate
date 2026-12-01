@@ -104,3 +104,28 @@ keys. Both must honor cancellation. See [SSH tunnels](./ssh-tunnels).
 
 More runnable API examples are in
 [example_test.go](https://github.com/exc-works/migrate/blob/main/example_test.go).
+
+## Load a remote migration directory
+
+Import `github.com/exc-works/migrate/source/github` or `github.com/exc-works/migrate/source/s3` and pass your configured client to `Open`. Supply a context with a deadline for the download. Reuse the returned source across database services in one deployment.
+
+```go
+src, err := github.Open(ctx, authenticatedHTTPClient, github.Location{
+    Owner:     "acme",
+    Repo:      "payments",
+    Directory: "db/migrations",
+    Ref:       releaseCommit,
+})
+if err != nil {
+    return err
+}
+cfg.MigrationSource = src
+```
+
+The S3 equivalent is `s3.Open(ctx, s3Client, s3.Location{Bucket: bucket, Prefix: releasePrefix})`. Supply an AWS SDK for Go v2 S3 client. Configure private GitHub authentication in the HTTP transport. The library sends requests to the GitHub.com API.
+
+Set `MaxTotalBytes: 128 << 20` in `github.Location` or `s3.Location` to allow 128 MiB per directory. Zero selects 64 MiB. Direct library calls use the supplied location value independently of CLI environment overrides.
+
+Set `Location.MaxEntries` on either provider to raise the default 10,000-entry limit for a large directory.
+
+By default, `github.Open` downloads one repository archive at the pinned commit. Set `Mode: github.ModeTree` in `github.Location` to fetch the selected blobs individually. Set `MaxArchiveBytes` to change the 256 MiB download limit. GitHub API calls use your authenticated client. The HTTPS download from `codeload.github.com` uses the default HTTP transport with a fresh request. The snapshot contains the selected directory as exported in the archive.

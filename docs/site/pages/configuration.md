@@ -350,3 +350,35 @@ For example, running `migrate -c configs/dev.yml up` from the project root with
 Relative SSH key paths are resolved from the configuration file's directory instead.
 
 Once configured, [write your first SQL migration](./sql-migrations) or set [script execution limits](./script-transactions).
+
+## Remote migration directories
+
+Set `migration_source` to a GitHub directory such as `github://acme/payments/db/migrations#v1.8.0`, or to an S3 prefix such as `s3://acme-releases/payments/v1.8.0/migrations/`. GitHub accepts a branch, tag or commit SHA. Pin a commit for reproducible deployments. Upload the complete S3 directory before pointing deployments to it, then keep that release prefix immutable.
+
+For a private GitHub repository, provide `GITHUB_TOKEN` in the process environment. A GitHub Actions step can expose the `github.token` context as the step environment variable `GITHUB_TOKEN` with workflow permission `contents: read`. For a different private repository, inject an installation token or fine-grained token authorized for that repository. Public repositories can be read anonymously.
+
+For S3, configure an AWS region and supply an IAM workload role or local AWS profile through the SDK default credential chain. Grant `s3:ListBucket` scoped by the release prefix and `s3:GetObject` on its objects. Customer-managed KMS keys also require decrypt permission.
+
+The CLI reads the whole directory before opening target databases, once per invocation. Relative JS/TS imports can use files under that directory. Prebundle npm dependencies for CLI deployments. Create new migration files in a local working copy. Source preparation allows five minutes, a default of 10,000 entries, 16 MiB per file and a default of 64 MiB of total file contents.
+
+For GitHub and S3, set `migration_source_max_total_bytes: 134217728` in YAML or the equivalent integer field in JSON to allow **128 MiB** across all files. A deployment can override the file setting for one command:
+
+```sh
+MIGRATE_SOURCE_MAX_TOTAL_BYTES=134217728 migrate up
+```
+
+Use a non-negative integer in bytes. Zero selects the 64 MiB default, including when supplied as an environment override.
+
+For longer migration histories, set `migration_source_max_entries: 50000` in YAML (or the equivalent JSON field), or run `MIGRATE_SOURCE_MAX_ENTRIES=50000 migrate up`. Files and directories under the selected root count towards this limit, including script helpers. Raising the limit also permits more S3 continuation requests for large paginated listings. Zero selects the default.
+
+GitHub sources use ZIP by default. Set an optional archive size limit in the project-level `github` object. This example allows 512 MiB. JSON uses the same nested fields.
+
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+github:
+  max_archive_bytes: 536870912
+```
+
+When migrations occupy a small part of a large repository, set `github.mode` to `tree` to fetch those files individually, or run `MIGRATE_GITHUB_SOURCE_MODE=tree migrate up` for one deployment.
+
+ZIP mode downloads the whole repository at the resolved commit once, reads only the selected directory from the archive, and removes the temporary archive before migration. The archive download limit defaults to 256 MiB. Set `github.max_archive_bytes` or override it with `MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES` (bytes, zero selects the default). The selected directory still has its own entry and uncompressed size limits. ZIP uses the files and bytes present in the archive, including any omissions or substitutions from Git archive attributes. Choose `tree` when you need the original Git blobs.

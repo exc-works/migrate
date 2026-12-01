@@ -17,6 +17,12 @@ import (
 
 var configValidator = validator.New(validator.WithRequiredStructEnabled())
 
+// GitHubConfig controls how the CLI reads a GitHub migration source.
+type GitHubConfig struct {
+	Mode            string `json:"mode,omitempty" yaml:"mode,omitempty"`
+	MaxArchiveBytes int64  `json:"max_archive_bytes,omitempty" yaml:"max_archive_bytes,omitempty"`
+}
+
 // FileConfig is the YAML or JSON configuration for a migration project.
 type FileConfig struct {
 	DataSources       map[string]DataSourceConfig `json:"data_sources,omitempty" yaml:"data_sources,omitempty" mapstructure:"-" validate:"omitnil,min=1"`
@@ -31,6 +37,13 @@ type FileConfig struct {
 	ScriptTimeout     time.Duration               `json:"-" yaml:"-" mapstructure:"script_timeout"`
 	ScriptMaxRows     int                         `json:"script_max_rows,omitempty" yaml:"script_max_rows,omitempty"`
 	ScriptMaxBytes    int64                       `json:"script_max_bytes,omitempty" yaml:"script_max_bytes,omitempty"`
+
+	// MigrationSourceMaxTotalBytes sets the total content limit for remote directories.
+	MigrationSourceMaxTotalBytes int64 `json:"migration_source_max_total_bytes,omitempty" yaml:"migration_source_max_total_bytes,omitempty"`
+
+	MigrationSourceMaxEntries int64 `json:"migration_source_max_entries,omitempty" yaml:"migration_source_max_entries,omitempty"`
+
+	GitHub GitHubConfig `json:"github,omitzero" yaml:"github,omitempty"`
 
 	// ErrorHookTimeout is the shared time limit for the hooks in an error phase.
 	// Zero lets the migration service use its default.
