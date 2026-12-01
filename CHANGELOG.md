@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-01
+
+### Added
+- `migrate new config --hook-examples` generates editable lifecycle hook
+  entries in YAML or JSON for all 12 `up` and `down` phases.
+
+### Changed
+- Default YAML templates include commented examples for all lifecycle hook
+  phases, covering SQL files, scripts, and external commands.
+- The configuration guide in all 12 documentation languages now explains each
+  hook's timing and includes complete examples for auditing a successful run,
+  validating a data backfill, and reporting a failure.
+
 ## [1.8.0] - 2026-11-30
 
 ### Added
