@@ -80,9 +80,9 @@ func TestPaginationErrors(t *testing.T) {
 		calls   int
 		message string
 	}{
+		{"page limit", strconv.Itoa, snapshot.DefaultMaxEntries + 1, fmt.Sprintf("S3 migration listing still has more results after %d pages; use a more specific migration prefix or raise MaxEntries", snapshot.DefaultMaxEntries+1)},
 		{"missing token", func(int) string { return "" }, 1, "S3 reported more migration objects but omitted the continuation token"},
 		{"repeated token", func(int) string { return "opaque" }, 2, "S3 repeated a continuation token while listing migration objects"},
-		{"page limit", strconv.Itoa, snapshot.MaxEntries + 1, fmt.Sprintf("S3 migration listing still has more results after %d pages; use a more specific migration prefix", snapshot.MaxEntries+1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &truncatedListing{token: tc.token, maxCalls: tc.calls}
@@ -91,5 +91,37 @@ func TestPaginationErrors(t *testing.T) {
 				t.Fatalf("got error %v after %d calls, want %q after %d calls", err, c.calls, tc.message, tc.calls)
 			}
 		})
+	}
+}
+
+// Return one small migration per page so both file count and pagination cross
+// the previous 10,000-entry limit without relying on an external bucket.
+type largeListing struct {
+	pages
+	total int
+}
+
+func (c *largeListing) ListObjectsV2(_ context.Context, in *sdk.ListObjectsV2Input, _ ...func(*sdk.Options)) (*sdk.ListObjectsV2Output, error) {
+	index := c.gets
+	if index >= c.total || (index > 0 && aws.ToString(in.ContinuationToken) != strconv.Itoa(index)) {
+		return nil, errors.New("unexpected continuation")
+	}
+	page := &sdk.ListObjectsV2Output{Contents: []types.Object{{Key: aws.String(fmt.Sprintf("release/V%d__init.sql", index+1)), ETag: aws.String("etag")}}}
+	if index+1 < c.total {
+		page.IsTruncated = aws.Bool(true)
+		page.NextContinuationToken = aws.String(strconv.Itoa(index + 1))
+	}
+	return page, nil
+}
+
+func TestLargeMigrationListing(t *testing.T) {
+	c := &largeListing{total: 10002}
+	src, err := Open(context.Background(), c, Location{Bucket: "bucket", Prefix: "release", MaxEntries: int64(c.total)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := src.LoadMigrations()
+	if err != nil || len(files) != c.total {
+		t.Fatalf("loaded %d migrations, want %d: %v", len(files), c.total, err)
 	}
 }

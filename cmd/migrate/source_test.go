@@ -89,9 +89,11 @@ func TestRemoteCLIWorkflow(t *testing.T) {
 		}
 	}
 	// Exercise the file-only setting regardless of the caller's deployment environment.
-	t.Setenv("MIGRATE_SOURCE_MAX_TOTAL_BYTES", "")
-	if err := os.Unsetenv("MIGRATE_SOURCE_MAX_TOTAL_BYTES"); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"MIGRATE_SOURCE_MAX_TOTAL_BYTES", "MIGRATE_SOURCE_MAX_ENTRIES"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
 	}
 	run("multi.json", "create")
 	for _, prefix := range []string{"unused/", "markers/"} {
@@ -112,6 +114,12 @@ func TestRemoteCLIWorkflow(t *testing.T) {
 		t.Fatalf("invalid override: %v", err)
 	}
 	t.Setenv("MIGRATE_SOURCE_MAX_TOTAL_BYTES", "134217728")
+	write("entry-limit.json", config.FileConfig{Dialect: "sqlite", DataSources: sources, MigrationSource: "s3://example/release/", MigrationSourceMaxEntries: 1})
+	if _, _, err := runBatchTestCommand(context.Background(), dir, "--config", "entry-limit.json", "status"); err == nil || !strings.Contains(err.Error(), "MIGRATE_SOURCE_MAX_ENTRIES") {
+		t.Fatalf("entry limit: %v", err)
+	}
+	t.Setenv("MIGRATE_SOURCE_MAX_ENTRIES", "50000")
+	run("entry-limit.json", "status")
 	fail.Store(true)
 	if _, _, err := runBatchTestCommand(context.Background(), dir, "--config", "multi.json", "up"); err == nil {
 		t.Fatal("accepted failed download")

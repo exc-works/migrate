@@ -74,8 +74,10 @@ func decodeConfig(path string, content []byte, cfg *FileConfig, expandEnv bool) 
 	}
 	// mapstructure converts fractional numbers to integers by truncation.
 	// In particular, a fraction below one would silently select the default limit.
-	if n, ok := reader.Get("migration_source_max_total_bytes").(float64); ok && (math.Trunc(n) != n || n >= 1<<63 || n < 0) {
-		return errors.New("migration_source_max_total_bytes must be a non-negative integer in bytes")
+	for _, key := range []string{"migration_source_max_total_bytes", "migration_source_max_entries"} {
+		if n, ok := reader.Get(key).(float64); ok && (math.Trunc(n) != n || n >= 1<<63 || n < 0) {
+			return fmt.Errorf("%s must be a non-negative integer", key)
+		}
 	}
 	options := configDecodeOptions(format, expandEnv)
 	err := reader.Unmarshal(cfg, options)

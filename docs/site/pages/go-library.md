@@ -125,3 +125,5 @@ cfg.MigrationSource = src
 The S3 equivalent is `s3.Open(ctx, s3Client, s3.Location{Bucket: bucket, Prefix: releasePrefix})`. Supply an AWS SDK for Go v2 S3 client. Configure private GitHub authentication in the HTTP transport. The library sends requests to the GitHub.com API.
 
 Set `MaxTotalBytes: 128 << 20` in `github.Location` or `s3.Location` to allow 128 MiB per directory. Zero selects 64 MiB. Direct library calls use the supplied location value independently of CLI environment overrides.
+
+Set `Location.MaxEntries` on either provider to raise the default 10,000-entry limit for a large directory.

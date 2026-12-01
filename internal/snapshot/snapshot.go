@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	MaxEntries      = 10000
-	MaxFile         = 16 << 20
-	defaultMaxTotal = 64 << 20
+	DefaultMaxEntries = 10000
+	MaxFile           = 16 << 20
+	defaultMaxTotal   = 64 << 20
 )
 
 func ValidPath(name string) bool {
@@ -25,26 +25,40 @@ func ValidPath(name string) bool {
 }
 
 type Builder struct {
-	data     bytes.Buffer
-	archive  *zip.Writer
-	files    map[string]bool // true for regular files, false for ancestor directories
-	total    int64
-	maxTotal int64
+	data       bytes.Buffer
+	archive    *zip.Writer
+	files      map[string]bool // true for regular files, false for ancestor directories
+	total      int64
+	maxTotal   int64
+	maxEntries int64
 }
 
-func New(maxTotal int64) (*Builder, error) {
+func New(maxTotal, maxEntries int64) (*Builder, error) {
 	if maxTotal < 0 {
 		return nil, errors.New("MaxTotalBytes must be non-negative")
 	}
 	if maxTotal == 0 {
 		maxTotal = defaultMaxTotal
 	}
+	if maxEntries < 0 {
+		return nil, errors.New("MaxEntries must be non-negative")
+	}
+	if maxEntries == 0 {
+		maxEntries = DefaultMaxEntries
+	}
 	b := &Builder{
-		files:    make(map[string]bool),
-		maxTotal: maxTotal,
+		maxEntries: maxEntries,
+		files:      make(map[string]bool),
+		maxTotal:   maxTotal,
 	}
 	b.archive = zip.NewWriter(&b.data)
 	return b, nil
+}
+
+func (b *Builder) MaxEntries() int64 { return b.maxEntries }
+
+func (b *Builder) EntryLimitError() error {
+	return fmt.Errorf("migration source exceeds %d entries; increase MaxEntries (CLI: migration_source_max_entries or MIGRATE_SOURCE_MAX_ENTRIES)", b.maxEntries)
 }
 
 func (b *Builder) Add(name string, r io.Reader) error {
@@ -61,8 +75,8 @@ func (b *Builder) Add(name string, r io.Reader) error {
 		b.files[dir] = false
 	}
 	b.files[name] = true
-	if len(b.files) > MaxEntries {
-		return errors.New("snapshot entry limit exceeded")
+	if int64(len(b.files)) > b.maxEntries {
+		return b.EntryLimitError()
 	}
 	f, err := b.archive.CreateHeader(&zip.FileHeader{
 		Name:   name,

@@ -35,6 +35,8 @@ type FileConfig struct {
 	// MigrationSourceMaxTotalBytes sets the total content limit for remote directories.
 	MigrationSourceMaxTotalBytes int64 `json:"migration_source_max_total_bytes,omitempty" yaml:"migration_source_max_total_bytes,omitempty"`
 
+	MigrationSourceMaxEntries int64 `json:"migration_source_max_entries,omitempty" yaml:"migration_source_max_entries,omitempty"`
+
 	// ErrorHookTimeout is the shared time limit for the hooks in an error phase.
 	// Zero lets the migration service use its default.
 	ErrorHookTimeout time.Duration `json:"-" yaml:"-" mapstructure:"error_hook_timeout"`

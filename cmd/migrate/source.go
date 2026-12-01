@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -59,15 +60,13 @@ func prepareSource(ctx context.Context, c *config.FileConfig) (source.MigrationS
 	if u == nil {
 		return source.DirectorySource{Directory: filepath.Join(c.WorkingDirectory, c.MigrationSource)}, nil
 	}
-	maxTotal := c.MigrationSourceMaxTotalBytes
-	if raw, ok := os.LookupEnv("MIGRATE_SOURCE_MAX_TOTAL_BYTES"); ok {
-		maxTotal, err = strconv.ParseInt(raw, 10, 64)
-		if err != nil || maxTotal < 0 {
-			return nil, errors.New("MIGRATE_SOURCE_MAX_TOTAL_BYTES must be a non-negative integer in bytes")
-		}
+	maxTotal, err := remoteSourceLimit(c.MigrationSourceMaxTotalBytes, "migration_source_max_total_bytes", "MIGRATE_SOURCE_MAX_TOTAL_BYTES")
+	if err != nil {
+		return nil, err
 	}
-	if maxTotal < 0 {
-		return nil, errors.New("migration_source_max_total_bytes must be a non-negative integer in bytes")
+	maxEntries, err := remoteSourceLimit(c.MigrationSourceMaxEntries, "migration_source_max_entries", "MIGRATE_SOURCE_MAX_ENTRIES")
+	if err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -76,6 +75,7 @@ func prepareSource(ctx context.Context, c *config.FileConfig) (source.MigrationS
 		repo, subdir, _ := strings.Cut(dir, "/")
 		return githubsource.Open(ctx, &http.Client{Transport: githubAuth(os.Getenv("GITHUB_TOKEN"))}, githubsource.Location{
 			MaxTotalBytes: maxTotal,
+			MaxEntries:    maxEntries,
 			Owner:         u.Host,
 			Repo:          repo,
 			Directory:     strings.TrimSuffix(subdir, "/"),
@@ -91,7 +91,22 @@ func prepareSource(ctx context.Context, c *config.FileConfig) (source.MigrationS
 	}
 	return s3source.Open(ctx, awss3.NewFromConfig(cfg), s3source.Location{
 		MaxTotalBytes: maxTotal,
+		MaxEntries:    maxEntries,
 		Bucket:        u.Host,
 		Prefix:        dir,
 	})
+}
+
+func remoteSourceLimit(value int64, field, env string) (int64, error) {
+	if raw, ok := os.LookupEnv(env); ok {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("%s must be a non-negative integer", env)
+		}
+		return n, nil
+	}
+	if value < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer", field)
+	}
+	return value, nil
 }

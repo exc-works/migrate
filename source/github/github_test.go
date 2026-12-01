@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -42,6 +43,33 @@ func TestOpenTreeBySHA(t *testing.T) {
 	if err != nil || string(got) != "SELECT 1;" {
 		t.Fatal(string(got), err)
 	}
+	t.Run("large migration tree", func(t *testing.T) {
+		original := responses["git/trees/"+dir]
+		defer func() { responses["git/trees/"+dir] = original }()
+		const total = 10001
+		entries := make([]entry, total)
+		for i := range entries {
+			entries[i] = entry{Path: fmt.Sprintf("V%d__init.sql", i+1), Mode: modeRegularFile, SHA: blob}
+		}
+		listing, err := json.Marshal(struct{ Tree []entry }{Tree: entries})
+		if err != nil {
+			t.Fatal(err)
+		}
+		responses["git/trees/"+dir] = string(listing)
+		if _, err := Open(context.Background(), client, loc); err == nil || !strings.Contains(err.Error(), "10000 entries") {
+			t.Fatalf("default entry limit: %v", err)
+		}
+		large := loc
+		large.MaxEntries = total
+		src, err := Open(context.Background(), client, large)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := src.LoadMigrations()
+		if err != nil || len(files) != total {
+			t.Fatalf("loaded %d migrations, want %d: %v", len(files), total, err)
+		}
+	})
 	loc.MaxTotalBytes = 1
 	if _, err := Open(context.Background(), client, loc); err == nil || !strings.Contains(err.Error(), "1 total bytes") {
 		t.Fatal(err)

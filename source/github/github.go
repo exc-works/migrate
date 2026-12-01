@@ -24,6 +24,8 @@ type Location struct {
 
 	// MaxTotalBytes limits the combined size of the files. Zero uses 64 MiB.
 	MaxTotalBytes int64
+	// MaxEntries limits files and directories in the snapshot. Zero uses 10,000.
+	MaxEntries int64
 }
 
 // GitHub returns Git tree modes as octal strings. Both regular file modes
@@ -44,7 +46,7 @@ type entry struct {
 type reader struct {
 	client http.Client
 	base   string
-	budget int
+	budget int64
 }
 
 func validSHA(s string) bool {
@@ -72,14 +74,14 @@ func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSou
 	if client == nil || !snapshot.ValidPath(loc.Directory) || loc.Ref == "" || loc.Ref == "." || loc.Ref == ".." {
 		return empty, errors.New("invalid GitHub migration location")
 	}
-	b, err := snapshot.New(loc.MaxTotalBytes)
+	b, err := snapshot.New(loc.MaxTotalBytes, loc.MaxEntries)
 	if err != nil {
 		return empty, err
 	}
 	r := reader{
 		client: *client,
 		base:   "https://api.github.com/repos/" + url.PathEscape(loc.Owner) + "/" + url.PathEscape(loc.Repo) + "/",
-		budget: snapshot.MaxEntries,
+		budget: b.MaxEntries(),
 	}
 	r.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	var commit struct {
@@ -170,9 +172,9 @@ func (r *reader) walk(ctx context.Context, sha, prefix string, b *snapshot.Build
 	if err != nil {
 		return err
 	}
-	r.budget -= len(items)
+	r.budget -= int64(len(items))
 	if r.budget < 0 {
-		return errors.New("GitHub migration tree exceeds entry limit")
+		return b.EntryLimitError()
 	}
 	for _, item := range items {
 		name := prefix + item.Path
