@@ -175,35 +175,114 @@ migrate status --output json
 
 ## लाइफ़साइकल हुक कॉन्फ़िगर करें {#lifecycle-hooks}
 
-माइग्रेशन के दौरान जाँच या सूचनाएँ चलाने के लिए YAML या JSON कॉन्फ़िगरेशन के शीर्ष स्तर पर `hooks` जोड़ें। यह उदाहरण YAML का उपयोग करता है।
+लाइफ़साइकल हुक `migrate up` या `migrate down` में चुने हुए समय पर कोई काम चलाता है। इसका उपयोग तैयारी करने, कमिट से पहले डेटा जाँचने या परिणाम बताने के लिए करें।
+
+`migrate new config` के YAML में सभी 12 चरणों के उदाहरण टिप्पणियों के रूप में हैं। संपादन योग्य JSON उदाहरण के लिए `migrate new config --format json --hook-examples` चलाएँ। ज़रूरी चरण रखें और माइग्रेशन से पहले उनकी फ़ाइलें तैयार करें।
+
+### हर हुक कब चलता है
+
+| कॉन्फ़िगरेशन कुंजी | चलने का समय |
+| --- | --- |
+| `before_up` | योजना तैयार होने के बाद और पहले माइग्रेशन से पहले, जैसे बैकअप के लिए। |
+| `before_each_up` | ट्रांज़ैक्शन या कनेक्शन तैयार होने पर, हर माइग्रेशन लागू करने से पहले। |
+| `after_each_up` | माइग्रेशन सफल होने के बाद और हिस्ट्री लिखने तथा चरण कमिट करने से पहले। |
+| `after_each_up_error` | माइग्रेशन, `after_each_up`, हिस्ट्री लिखने या कमिट के विफल या रद्द होने पर सफ़ाई के बाद। |
+| `after_up` | सभी माइग्रेशन कमिट होने के बाद, जैसे ऑडिट या सफलता की सूचना के लिए। |
+| `after_up_error` | `before_up` सफल होने के बाद कोई चरण विफल या रद्द होने पर। इसमें `before_each_up` की विफलता शामिल है। |
+| `before_down` | रोलबैक की योजना तैयार होने के बाद और पहले रोलबैक से पहले, जैसे बैकअप के लिए। |
+| `before_each_down` | ट्रांज़ैक्शन या कनेक्शन तैयार होने पर, हर माइग्रेशन को रोलबैक करने से पहले। |
+| `after_each_down` | रोलबैक सफल होने के बाद और हिस्ट्री हटाने तथा चरण कमिट करने से पहले। |
+| `after_each_down_error` | रोलबैक, `after_each_down`, हिस्ट्री हटाने या कमिट के विफल या रद्द होने पर सफ़ाई के बाद। |
+| `after_down` | सभी रोलबैक कमिट होने के बाद, जैसे ऑडिट या सफलता की सूचना के लिए। |
+| `after_down_error` | `before_down` सफल होने के बाद कोई रोलबैक चरण विफल या रद्द होने पर। इसमें `before_each_down` की विफलता शामिल है। |
+
+एक ही चरण के हुक कॉन्फ़िगरेशन में दिए गए क्रम में चलते हैं।
+
+खाली योजना में कोई हुक नहीं चलता। `before_up` या `before_down` विफल होने पर पहला चरण शुरू होने से पहले रन रुक जाता है।
+
+हर उदाहरण में `migrations/` में लंबित माइग्रेशन वाला SQLite प्रोजेक्ट है। एक समय में एक कॉन्फ़िगरेशन इस्तेमाल करें। उदाहरण मिलाने के लिए चरणों को एक `hooks` सेक्शन में रखें।
+
+### SQL से सफल रन दर्ज करें
+
+कॉन्फ़िगरेशन फ़ाइल के सापेक्ष SQL को `hooks/audit-up.sql` में सेव करें। सफल `up` के बाद `after_up` ऑडिट रिकॉर्ड लिखता है। हर SQL स्टेटमेंट सेमीकोलन पर समाप्त करें।
 
 ```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
 hooks:
-  before_up:
-    - name: check database
-      sql: hooks/check.sql
+  after_up:
+    - name: record apply audit
+      sql: hooks/audit-up.sql
       timeout: 5s
 ```
 
-कॉन्फ़िगरेशन फ़ाइल की डायरेक्टरी में `hooks/check.sql` बनाएँ और उसमें `SELECT 1;` लिखें। फिर किसी लंबित माइग्रेशन का पूर्वावलोकन करें और उसे लागू करें।
+```sql
+CREATE TABLE IF NOT EXISTS migration_audit (
+  run_kind TEXT NOT NULL,
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO migration_audit (run_kind) VALUES ('up');
+```
+
+### स्क्रिप्ट से भरे गए डेटा की जाँच करें
+
+`V2__backfill_email.sql` को सभी उपयोगकर्ताओं का `users.email` भरना है। स्क्रिप्ट `hooks/verify-email-backfill.js` में सेव करें। एक्सपोर्ट किया गया सिंक्रोनस फ़ंक्शन `run(db, event)` वर्शन देखता है और ईमेल न होने पर त्रुटि फेंकता है। ट्रांज़ैक्शन वाला चरण रोलबैक होगा। `script` में JS, TS और MJS का उपयोग कर सकते हैं। `event` केवल पढ़ने के लिए है।
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+hooks:
+  after_each_up:
+    - name: verify email backfill
+      script: hooks/verify-email-backfill.js
+      timeout: 5s
+```
+
+```js
+export function run(db, event) {
+  if (event.version !== "2") return;
+
+  const missing = db.query("SELECT id FROM users WHERE email IS NULL LIMIT 1");
+  if (missing.length > 0) {
+    throw new Error("email backfill left NULL values");
+  }
+}
+```
+
+### कमांड से माइग्रेशन की विफलता बताएँ
+
+शेल स्क्रिप्ट को `hooks/notify.sh` में सेव करें। `command` ऐरे `hooks` डायरेक्टरी में `sh` शुरू करता है। प्रोसेस एनवायरनमेंट लेता है और उसे `MIGRATE_VERSION` तथा `MIGRATE_ERROR` मिलते हैं। अलर्ट भेजने के लिए `printf` की जगह टीम की नोटिफ़िकेशन कमांड रखें।
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+error_hook_timeout: 30s
+hooks:
+  after_up_error:
+    - name: report failure
+      command: ["sh", "notify.sh"]
+      working_dir: hooks
+      timeout: 10s
+```
 
 ```sh
+#!/bin/sh
+printf 'Migration %s failed: %s\n' "${MIGRATE_VERSION:-unknown}" "$MIGRATE_ERROR" >&2
+```
+
+### उदाहरणों का पूर्वावलोकन करें और चलाएँ
+
+```sh
+migrate create
 migrate up --dry-run
 migrate up
 ```
 
 `--dry-run` सफल निष्पादन में चलने वाले हुक दिखाता है। पूर्वावलोकन में हुक नहीं चलते। `data_sources` के साथ प्रत्येक डेटाबेस अपने हुक स्वतंत्र रूप से चलाता है।
-
-एक ही चरण के हुक कॉन्फ़िगरेशन में दिए गए क्रम में चलते हैं।
-
-| दायरा | `up` | `down` |
-| --- | --- | --- |
-| पूरा रन | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
-| प्रत्येक माइग्रेशन | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
-
-- `sql` एक स्वतंत्र `.sql` फ़ाइल चलाता है। स्टेटमेंट के अंत में सेमीकोलन लगाएँ।
-- `script` ऐसी JS, TS या MJS फ़ाइल चलाता है जो सिंक्रोनस फ़ंक्शन `run(db, event)` एक्सपोर्ट करती है। इवेंट केवल पढ़ने के लिए है।
-- `command` में `["./scripts/notify.sh", "up"]` जैसा आर्ग्युमेंट ऐरे दें। कमांड पैरेंट प्रोसेस का एनवायरनमेंट प्राप्त करता है। उसकी कार्य डायरेक्टरी `working_dir` से सेट करें।
 
 SQL और स्क्रिप्ट के सापेक्ष पथ और `working_dir` कॉन्फ़िगरेशन फ़ाइल की डायरेक्टरी से तय होते हैं। हर हुक के लिए एक निष्पादन विधि चुनें। किसी हुक की समय सीमा `timeout` से दें, जैसे `5s`। `error_hook_timeout` हर त्रुटि चरण की समय सीमा है और उसका डिफ़ॉल्ट `30s` है।
 

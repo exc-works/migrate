@@ -212,35 +212,114 @@ migrate status --output json
 
 ## 設定生命週期 Hooks {#lifecycle-hooks}
 
-在 YAML 或 JSON 設定的頂層新增 `hooks`，即可在遷移前後執行檢查或傳送通知。以下以 YAML 為例。
+生命週期 Hook 是在 `migrate up` 或 `migrate down` 指定時機執行的工作。可用來在遷移前備份、提交前檢查資料，或在執行結束後回報結果。
+
+`migrate new config` 產生的 YAML 預設含有全部 12 個階段的註解範例。使用 `migrate new config --format json --hook-examples` 可產生可編輯的 JSON 範例。保留需要的階段並準備相應檔案，再執行遷移。
+
+### 每個 Hook 的觸發時機
+
+| 設定鍵 | 觸發時機 |
+| --- | --- |
+| `before_up` | 套用計畫準備完成後、第一筆遷移前。適合備份或檢查整次執行。 |
+| `before_each_up` | 每筆遷移的交易或連線準備好後、執行遷移內容前。 |
+| `after_each_up` | 遷移內容成功後、寫入歷史記錄及提交目前步驟前。 |
+| `after_each_up_error` | 遷移內容、`after_each_up`、寫入歷史或提交失敗或被取消時，在清理完成後執行。 |
+| `after_up` | 這次執行的所有遷移均已提交後。適合寫入稽核記錄或通知成功。 |
+| `after_up_error` | `before_up` 成功後，任何套用步驟失敗或被取消時執行，包括 `before_each_up` 失敗。 |
+| `before_down` | 回復計畫準備完成後、第一筆回復前。適合備份或檢查整次執行。 |
+| `before_each_down` | 每筆回復的交易或連線準備好後、執行回復內容前。 |
+| `after_each_down` | 回復內容成功後、刪除歷史記錄及提交目前步驟前。 |
+| `after_each_down_error` | 回復內容、`after_each_down`、刪除歷史或提交失敗或被取消時，在清理完成後執行。 |
+| `after_down` | 這次執行的所有回復均已提交後。適合寫入稽核記錄或通知成功。 |
+| `after_down_error` | `before_down` 成功後，任何回復步驟失敗或被取消時執行，包括 `before_each_down` 失敗。 |
+
+同一階段的 Hook 依設定順序執行。
+
+計畫為空時不執行 Hook。`before_up` 或 `before_down` 失敗會在第一個步驟開始前中止這次執行。
+
+每個範例使用一個 SQLite 專案，且 `migrations/` 內有待執行的遷移。一次使用一份設定。要組合範例，請將各階段放入同一個頂層 `hooks`。
+
+### 用 SQL 記錄成功的遷移
+
+用 `after_up` 在整次 `up` 成功後寫入稽核記錄。將下方 SQL 儲存為相對於設定檔的 `hooks/audit-up.sql`。此檔案以獨立 SQL 執行，陳述式以分號結尾。
 
 ```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
 hooks:
-  before_up:
-    - name: check database
-      sql: hooks/check.sql
+  after_up:
+    - name: record apply audit
+      sql: hooks/audit-up.sql
       timeout: 5s
 ```
 
-在設定檔所在目錄建立 `hooks/check.sql`，寫入 `SELECT 1;`，再預覽並執行待套用的遷移。
+```sql
+CREATE TABLE IF NOT EXISTS migration_audit (
+  run_kind TEXT NOT NULL,
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO migration_audit (run_kind) VALUES ('up');
+```
+
+### 用指令碼驗證資料回填
+
+假設 `V2__backfill_email.sql` 應為所有使用者填入 `users.email`。將指令碼儲存為 `hooks/verify-email-backfill.js`。指令碼匯出同步函式 `run(db, event)`，依事件中的版本執行檢查。若仍有使用者缺少電子郵件就擲出錯誤。如果該步驟使用交易，會回復目前步驟。 `script` 支援 JS、TS 和 MJS，傳入的 `event` 為唯讀物件。
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+hooks:
+  after_each_up:
+    - name: verify email backfill
+      script: hooks/verify-email-backfill.js
+      timeout: 5s
+```
+
+```js
+export function run(db, event) {
+  if (event.version !== "2") return;
+
+  const missing = db.query("SELECT id FROM users WHERE email IS NULL LIMIT 1");
+  if (missing.length > 0) {
+    throw new Error("email backfill left NULL values");
+  }
+}
+```
+
+### 用命令回報遷移失敗
+
+將下方 Shell 指令碼儲存為 `hooks/notify.sh`。`command` 陣列明確啟動 `sh`，並在 `hooks` 目錄執行。子程序繼承呼叫端環境，可讀取 `MIGRATE_VERSION` 和已遮蔽敏感資訊的 `MIGRATE_ERROR`。把 `printf` 換成團隊的通知命令即可發送警示。
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+error_hook_timeout: 30s
+hooks:
+  after_up_error:
+    - name: report failure
+      command: ["sh", "notify.sh"]
+      working_dir: hooks
+      timeout: 10s
+```
 
 ```sh
+#!/bin/sh
+printf 'Migration %s failed: %s\n' "${MIGRATE_VERSION:-unknown}" "$MIGRATE_ERROR" >&2
+```
+
+### 預覽並執行範例
+
+```sh
+migrate create
 migrate up --dry-run
 migrate up
 ```
 
 `--dry-run` 會列出正常執行路徑上的 Hook，預覽期間不會執行它們。使用 `data_sources` 時，每個資料庫獨立執行同一組 Hook。
-
-同一階段的 Hook 依設定順序執行。
-
-| 範圍 | `up` | `down` |
-| --- | --- | --- |
-| 整次遷移 | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
-| 單一遷移步驟 | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
-
-- `sql` 執行獨立的 `.sql` 檔案，陳述式以分號結尾。
-- `script` 執行匯出同步函式 `run(db, event)` 的 JS、TS 或 MJS 檔案。`event` 為唯讀物件。
-- `command` 接受引數陣列，例如 `["./scripts/notify.sh", "up"]`。命令繼承呼叫端的環境，可用 `working_dir` 指定工作目錄。
 
 SQL、指令碼的相對路徑及命令的 `working_dir` 都以設定檔所在目錄為基準。每個 Hook 選擇一種執行方式。`timeout` 可限制單個 Hook 的執行時間，例如 `5s`。`error_hook_timeout` 限制每個錯誤階段的總時長，預設為 `30s`。
 

@@ -21,7 +21,8 @@ func newConfigCommand() *cobra.Command {
 			"  migrate new config --multi --shards 4\n" +
 			"  migrate new config --multi --ssh-tunnel --proxy socks5\n" +
 			"  migrate new config --ssh-tunnel --ssh-auth private_key\n" +
-			"  migrate new config --format json",
+			"  migrate new config --format json\n" +
+			"  migrate new config --format json --hook-examples",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateTemplateFlags(cmd, options); err != nil {
@@ -70,6 +71,7 @@ func newConfigCommand() *cobra.Command {
 	flags.BoolVar(&options.Multi, "multi", false, "generate named shards sharing migration settings")
 	flags.IntVar(&shardCount, "shards", config.DefaultShardCount, "number of shards to generate (requires --multi)")
 	flags.StringVar(&format, "format", config.FormatYAML, "config format: yaml|json (otherwise inferred from filename)")
+	flags.BoolVar(&options.HookExamples, "hook-examples", false, "include editable examples for every lifecycle hook phase")
 	flags.BoolVar(&options.SSH, "ssh-tunnel", false, "generate shared SSH settings (default auth: agent)")
 	flags.StringVar(&options.SSHHost, "ssh-host", "", "SSH server host (default: environment placeholder)")
 	flags.IntVar(&options.SSHPort, "ssh-port", 0, "SSH server port (default when enabled: 22)")

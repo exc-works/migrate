@@ -175,35 +175,114 @@ Falhas não interrompem outros bancos. O resultado é resumido por conexão e qu
 
 ## Configurar hooks do ciclo de vida {#lifecycle-hooks}
 
-Adicione `hooks` no nível superior da configuração YAML ou JSON para executar verificações ou enviar notificações durante as migrações. Este exemplo usa YAML.
+Um hook do ciclo de vida executa uma tarefa num ponto de `migrate up` ou `migrate down`. Use-o para preparar a execução, validar dados antes da confirmação ou informar o resultado.
+
+`migrate new config` gera YAML com exemplos comentados para as 12 fases. Para gerar um exemplo JSON editável, use `migrate new config --format json --hook-examples`. Mantenha as fases desejadas e prepare seus arquivos antes de migrar.
+
+### Quando cada hook é executado
+
+| Chave de configuração | Momento da execução |
+| --- | --- |
+| `before_up` | Depois do planejamento e antes da primeira migração, por exemplo para backup. |
+| `before_each_up` | Antes de aplicar cada migração, com a transação ou conexão pronta. |
+| `after_each_up` | Após aplicar o conteúdo e antes de gravar o histórico e confirmar a etapa. |
+| `after_each_up_error` | Após a limpeza se a migração, `after_each_up`, a gravação do histórico ou a confirmação falhar ou for cancelada. |
+| `after_up` | Quando todas as migrações foram confirmadas, por exemplo para auditar o resultado. |
+| `after_up_error` | Quando uma etapa falha ou é cancelada após `before_up` ter sucesso, incluindo falhas em `before_each_up`. |
+| `before_down` | Depois do planejamento e antes da primeira reversão, por exemplo para backup. |
+| `before_each_down` | Antes de reverter cada migração, com a transação ou conexão pronta. |
+| `after_each_down` | Após executar a reversão e antes de remover o histórico e confirmar a etapa. |
+| `after_each_down_error` | Após a limpeza se a reversão, `after_each_down`, a remoção do histórico ou a confirmação falhar ou for cancelada. |
+| `after_down` | Quando todas as reversões foram confirmadas, por exemplo para auditar o resultado. |
+| `after_down_error` | Quando uma etapa de reversão falha ou é cancelada após `before_down` ter sucesso, incluindo falhas em `before_each_down`. |
+
+Os hooks da mesma fase são executados na ordem da configuração.
+
+Um plano vazio não executa hooks. Uma falha em `before_up` ou `before_down` interrompe a execução antes da primeira etapa.
+
+Cada exemplo usa um projeto SQLite com migrações pendentes em `migrations/`. Use uma configuração por vez. Para combinar os exemplos, reúna as fases em uma única seção `hooks`.
+
+### Registrar uma execução bem-sucedida com SQL
+
+Salve o SQL em `hooks/audit-up.sql`, em relação ao arquivo de configuração. `after_up` grava o registro de auditoria ao fim de um `up` bem-sucedido. Termine cada instrução SQL com ponto e vírgula.
 
 ```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
 hooks:
-  before_up:
-    - name: check database
-      sql: hooks/check.sql
+  after_up:
+    - name: record apply audit
+      sql: hooks/audit-up.sql
       timeout: 5s
 ```
 
-Crie `hooks/check.sql` no diretório do arquivo de configuração e coloque `SELECT 1;` nele. Em seguida, visualize e aplique uma migração pendente.
+```sql
+CREATE TABLE IF NOT EXISTS migration_audit (
+  run_kind TEXT NOT NULL,
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO migration_audit (run_kind) VALUES ('up');
+```
+
+### Validar o preenchimento de dados com um script
+
+`V2__backfill_email.sql` deve preencher `users.email` de todos os usuários. Salve o script em `hooks/verify-email-backfill.js`. A função síncrona exportada `run(db, event)` lê a versão e lança um erro se faltarem endereços. Se a etapa usa uma transação, ela é revertida. `script` aceita JS, TS e MJS. `event` é somente leitura.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+hooks:
+  after_each_up:
+    - name: verify email backfill
+      script: hooks/verify-email-backfill.js
+      timeout: 5s
+```
+
+```js
+export function run(db, event) {
+  if (event.version !== "2") return;
+
+  const missing = db.query("SELECT id FROM users WHERE email IS NULL LIMIT 1");
+  if (missing.length > 0) {
+    throw new Error("email backfill left NULL values");
+  }
+}
+```
+
+### Informar uma falha com um comando
+
+Salve o script em `hooks/notify.sh`. A lista `command` inicia `sh` no diretório `hooks`. O processo herda o ambiente e recebe `MIGRATE_VERSION` e `MIGRATE_ERROR`. Para enviar um alerta, substitua `printf` pelo comando de notificação da equipe.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+error_hook_timeout: 30s
+hooks:
+  after_up_error:
+    - name: report failure
+      command: ["sh", "notify.sh"]
+      working_dir: hooks
+      timeout: 10s
+```
 
 ```sh
+#!/bin/sh
+printf 'Migration %s failed: %s\n' "${MIGRATE_VERSION:-unknown}" "$MIGRATE_ERROR" >&2
+```
+
+### Visualizar e executar os exemplos
+
+```sh
+migrate create
 migrate up --dry-run
 migrate up
 ```
 
 `--dry-run` mostra os hooks previstos para uma execução bem-sucedida sem executá-los. Com `data_sources`, cada banco executa seus hooks de modo independente.
-
-Os hooks da mesma fase são executados na ordem da configuração.
-
-| Escopo | `up` | `down` |
-| --- | --- | --- |
-| Execução completa | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
-| Cada migração | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
-
-- `sql` executa um arquivo `.sql` independente. Termine as instruções com ponto e vírgula.
-- `script` executa um arquivo JS, TS ou MJS que exporta a função síncrona `run(db, event)`. O evento é somente leitura.
-- `command` recebe uma lista de argumentos como `["./scripts/notify.sh", "up"]`. O comando herda o ambiente. Use `working_dir` para definir o diretório de trabalho.
 
 Caminhos relativos de SQL, scripts e `working_dir` partem do diretório do arquivo de configuração. Selecione um executor por hook. Use `timeout`, como `5s`, para limitar um hook. `error_hook_timeout` limita cada fase de erro e seu valor padrão é `30s`.
 

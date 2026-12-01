@@ -175,35 +175,114 @@ migrate status --output json
 
 ## إعداد إجراءات دورة حياة الترحيل {#lifecycle-hooks}
 
-أضف `hooks` إلى المستوى الأعلى من إعدادات YAML أو JSON لإجراء الفحوص أو إرسال الإشعارات أثناء الترحيل. يستخدم المثال YAML.
+ينفّذ إجراء دورة الحياة مهمة في وقت محدد من `migrate up` أو `migrate down`. استخدمه للاستعداد للتشغيل أو التحقق من البيانات قبل تثبيتها أو الإبلاغ عن النتيجة.
+
+يُنشئ `migrate new config` قالب YAML بأمثلة معلّقة لكل المراحل الاثنتي عشرة. استخدم `migrate new config --format json --hook-examples` لإنشاء مثال JSON قابل للتعديل. أبقِ المراحل المطلوبة وجهّز ملفاتها قبل تشغيل الترحيل.
+
+### متى يُنفَّذ كل إجراء
+
+| مفتاح الإعداد | وقت التنفيذ |
+| --- | --- |
+| `before_up` | بعد إعداد الخطة وقبل أول ترحيل، مثلاً لإنشاء نسخة احتياطية. |
+| `before_each_up` | قبل تطبيق كل ترحيل، بعد تجهيز معاملته أو اتصاله. |
+| `after_each_up` | بعد نجاح الترحيل وقبل كتابة سجله وتثبيت الخطوة. |
+| `after_each_up_error` | بعد التنظيف إذا فشل الترحيل أو `after_each_up` أو تسجيل التاريخ أو التثبيت، أو أُلغي. |
+| `after_up` | بعد تثبيت جميع الترحيلات، مثلاً للتدقيق أو إشعار النجاح. |
+| `after_up_error` | عند فشل خطوة تطبيق أو إلغائها بعد نجاح `before_up`، ويشمل ذلك فشل `before_each_up`. |
+| `before_down` | بعد إعداد خطة التراجع وقبل أول تراجع، مثلاً لإنشاء نسخة احتياطية. |
+| `before_each_down` | قبل التراجع عن كل ترحيل، بعد تجهيز معاملته أو اتصاله. |
+| `after_each_down` | بعد نجاح التراجع وقبل حذف سجل التاريخ وتثبيت الخطوة. |
+| `after_each_down_error` | بعد التنظيف إذا فشل التراجع أو `after_each_down` أو حذف السجل أو التثبيت، أو أُلغي. |
+| `after_down` | بعد تثبيت جميع خطوات التراجع، مثلاً للتدقيق أو إشعار النجاح. |
+| `after_down_error` | عند فشل خطوة تراجع أو إلغائها بعد نجاح `before_down`، ويشمل ذلك فشل `before_each_down`. |
+
+تُنفّذ إجراءات المرحلة الواحدة حسب ترتيبها في الإعدادات.
+
+لا تُنفّذ الخطة الفارغة أي إجراء. يؤدي فشل `before_up` أو `before_down` إلى إيقاف التشغيل قبل الخطوة الأولى.
+
+يستخدم كل مثال مشروع SQLite بترحيلات معلقة في `migrations/`. استخدم إعداداً واحداً كل مرة. لدمج الأمثلة، اجمع المراحل في قسم `hooks` واحد.
+
+### تسجيل تشغيل ناجح باستخدام SQL
+
+احفظ SQL في `hooks/audit-up.sql` نسبةً إلى ملف الإعدادات. يكتب `after_up` سجل التدقيق بعد نجاح `up`. أنهِ كل عبارة SQL بفاصلة منقوطة.
 
 ```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
 hooks:
-  before_up:
-    - name: check database
-      sql: hooks/check.sql
+  after_up:
+    - name: record apply audit
+      sql: hooks/audit-up.sql
       timeout: 5s
 ```
 
-أنشئ `hooks/check.sql` في مجلد ملف الإعدادات واكتب فيه `SELECT 1;`، ثم عاين ترحيلاً معلقاً وطبّقه.
+```sql
+CREATE TABLE IF NOT EXISTS migration_audit (
+  run_kind TEXT NOT NULL,
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO migration_audit (run_kind) VALUES ('up');
+```
+
+### التحقق من ملء البيانات ببرنامج نصي
+
+يفترض أن `V2__backfill_email.sql` يملأ `users.email` لكل المستخدمين. احفظ البرنامج في `hooks/verify-email-backfill.js`. تقرأ الدالة المتزامنة المصدّرة `run(db, event)` الإصدار وتطلق خطأً عند وجود عناوين مفقودة. تُلغى تغييرات الخطوة إذا كانت ضمن معاملة. يدعم `script` ملفات JS وTS وMJS. الكائن `event` للقراءة فقط.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+hooks:
+  after_each_up:
+    - name: verify email backfill
+      script: hooks/verify-email-backfill.js
+      timeout: 5s
+```
+
+```js
+export function run(db, event) {
+  if (event.version !== "2") return;
+
+  const missing = db.query("SELECT id FROM users WHERE email IS NULL LIMIT 1");
+  if (missing.length > 0) {
+    throw new Error("email backfill left NULL values");
+  }
+}
+```
+
+### الإبلاغ عن فشل الترحيل بأمر
+
+احفظ البرنامج في `hooks/notify.sh`. تبدأ مصفوفة `command` تشغيل `sh` في مجلد `hooks`. ترث العملية البيئة وتتلقى `MIGRATE_VERSION` و`MIGRATE_ERROR`. استبدل `printf` بأمر الإشعارات لدى فريقك لإرسال تنبيه.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+error_hook_timeout: 30s
+hooks:
+  after_up_error:
+    - name: report failure
+      command: ["sh", "notify.sh"]
+      working_dir: hooks
+      timeout: 10s
+```
 
 ```sh
+#!/bin/sh
+printf 'Migration %s failed: %s\n' "${MIGRATE_VERSION:-unknown}" "$MIGRATE_ERROR" >&2
+```
+
+### معاينة الأمثلة وتشغيلها
+
+```sh
+migrate create
 migrate up --dry-run
 migrate up
 ```
 
 يعرض `--dry-run` الإجراءات على مسار النجاح دون تشغيلها. عند استخدام `data_sources`، تنفّذ كل قاعدة بيانات إجراءاتها بصورة مستقلة.
-
-تُنفّذ إجراءات المرحلة الواحدة حسب ترتيبها في الإعدادات.
-
-| النطاق | `up` | `down` |
-| --- | --- | --- |
-| التشغيل الكامل | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
-| كل ترحيل على حدة | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
-
-- يشغّل `sql` ملف `.sql` مستقلاً. أنهِ العبارات بفاصلة منقوطة.
-- يشغّل `script` ملف JS أو TS أو MJS يصدّر الدالة المتزامنة `run(db, event)`. بيانات الحدث للقراءة فقط.
-- يقبل `command` مصفوفة وسائط مثل `["./scripts/notify.sh", "up"]`. يرث الأمر بيئة العملية الأم. يحدد `working_dir` مجلد عمله.
 
 يبدأ حل المسارات النسبية لملفات SQL والبرامج النصية و`working_dir` من مجلد ملف الإعدادات. اختر طريقة تنفيذ واحدة لكل إجراء. يحدد `timeout`، مثل `5s`، مهلة إجراء واحد. يحدد `error_hook_timeout` مهلة كل مرحلة أخطاء، وقيمته الافتراضية `30s`.
 

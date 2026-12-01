@@ -175,35 +175,114 @@ Ein globales `ssh_tunnel` dient allen Verbindungen. Ein lokales Objekt ersetzt e
 
 ## Lebenszyklus-Hooks konfigurieren {#lifecycle-hooks}
 
-Füge `hooks` auf oberster Ebene der YAML- oder JSON-Konfiguration hinzu, um bei Migrationen Prüfungen oder Benachrichtigungen auszuführen. Dieses Beispiel verwendet YAML.
+Ein Lebenszyklus-Hook führt bei `migrate up` oder `migrate down` eine Aufgabe zum gewählten Zeitpunkt aus. So kannst du vorab sichern, Daten vor der Übernahme prüfen oder das Ergebnis melden.
+
+`migrate new config` erstellt YAML mit auskommentierten Beispielen für alle 12 Phasen. `migrate new config --format json --hook-examples` erstellt ein bearbeitbares JSON-Beispiel. Behalte die benötigten Phasen und lege ihre Dateien vor dem Lauf an.
+
+### Wann die Hooks laufen
+
+| Konfigurationsschlüssel | Zeitpunkt |
+| --- | --- |
+| `before_up` | Nach der Planung und vor der ersten Migration, etwa für ein Backup. |
+| `before_each_up` | Vor jeder Migration, sobald Transaktion oder Verbindung bereitsteht. |
+| `after_each_up` | Nach erfolgreicher Migration und vor dem Eintrag in die Historie und dem Commit. |
+| `after_each_up_error` | Nach dem Aufräumen bei Fehler oder Abbruch der Migration, ihres Hooks `after_each_up`, des Historieneintrags oder des Commits. |
+| `after_up` | Nachdem alle Migrationen festgeschrieben sind, etwa für ein Audit oder eine Erfolgsmeldung. |
+| `after_up_error` | Bei Fehler oder Abbruch eines Schritts nach erfolgreichem `before_up`, einschließlich Fehlern in `before_each_up`. |
+| `before_down` | Nach der Rücksetzplanung und vor dem ersten Rücksetzschritt, etwa für ein Backup. |
+| `before_each_down` | Vor dem Rücksetzen jeder Migration, sobald Transaktion oder Verbindung bereitsteht. |
+| `after_each_down` | Nach erfolgreichem Rücksetzen und vor dem Entfernen des Historieneintrags und dem Commit. |
+| `after_each_down_error` | Nach dem Aufräumen bei Fehler oder Abbruch des Rücksetzens, seines Hooks `after_each_down`, der Historienlöschung oder des Commits. |
+| `after_down` | Nachdem alle Rücksetzschritte festgeschrieben sind, etwa für ein Audit oder eine Erfolgsmeldung. |
+| `after_down_error` | Bei Fehler oder Abbruch eines Rücksetzschritts nach erfolgreichem `before_down`, einschließlich Fehlern in `before_each_down`. |
+
+Hooks derselben Phase laufen in der Reihenfolge der Konfiguration.
+
+Bei einem leeren Plan laufen keine Hooks. Ein Fehler in `before_up` oder `before_down` beendet den Lauf vor dem ersten Schritt.
+
+Jedes Beispiel verwendet ein SQLite-Projekt mit ausstehenden Migrationen in `migrations/`. Verwende jeweils eine Konfiguration. Zum Kombinieren kommen die Phasen in einen gemeinsamen Abschnitt `hooks`.
+
+### Einen erfolgreichen Lauf mit SQL protokollieren
+
+Speichere das SQL als `hooks/audit-up.sql` relativ zur Konfigurationsdatei. `after_up` schreibt den Audit-Eintrag nach erfolgreichem `up`. Beende jede eigenständige SQL-Anweisung mit einem Semikolon.
 
 ```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
 hooks:
-  before_up:
-    - name: check database
-      sql: hooks/check.sql
+  after_up:
+    - name: record apply audit
+      sql: hooks/audit-up.sql
       timeout: 5s
 ```
 
-Lege `hooks/check.sql` im Verzeichnis der Konfigurationsdatei an und schreibe `SELECT 1;` hinein. Zeige dann eine ausstehende Migration als Vorschau an und führe sie aus.
+```sql
+CREATE TABLE IF NOT EXISTS migration_audit (
+  run_kind TEXT NOT NULL,
+  recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO migration_audit (run_kind) VALUES ('up');
+```
+
+### Nachgetragene Daten mit einem Skript prüfen
+
+`V2__backfill_email.sql` soll `users.email` für alle Nutzer füllen. Speichere das Skript als `hooks/verify-email-backfill.js`. Die synchrone exportierte Funktion `run(db, event)` prüft die Version und meldet fehlende Adressen als Fehler. Ein transaktionaler Schritt wird dann zurückgesetzt. `script` unterstützt JS, TS und MJS. `event` ist schreibgeschützt.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+hooks:
+  after_each_up:
+    - name: verify email backfill
+      script: hooks/verify-email-backfill.js
+      timeout: 5s
+```
+
+```js
+export function run(db, event) {
+  if (event.version !== "2") return;
+
+  const missing = db.query("SELECT id FROM users WHERE email IS NULL LIMIT 1");
+  if (missing.length > 0) {
+    throw new Error("email backfill left NULL values");
+  }
+}
+```
+
+### Einen Fehler mit einem Befehl melden
+
+Speichere das Shell-Skript als `hooks/notify.sh`. Die Liste `command` startet `sh` im Verzeichnis `hooks`. Der Prozess erbt die Umgebung und erhält `MIGRATE_VERSION` und `MIGRATE_ERROR`. Ersetze `printf` zum Versenden durch den Benachrichtigungsbefehl deines Teams.
+
+```yaml
+dialect: sqlite
+data_source_name: ./app.sqlite
+migration_source: migrations
+error_hook_timeout: 30s
+hooks:
+  after_up_error:
+    - name: report failure
+      command: ["sh", "notify.sh"]
+      working_dir: hooks
+      timeout: 10s
+```
 
 ```sh
+#!/bin/sh
+printf 'Migration %s failed: %s\n' "${MIGRATE_VERSION:-unknown}" "$MIGRATE_ERROR" >&2
+```
+
+### Beispiele als Vorschau anzeigen und ausführen
+
+```sh
+migrate create
 migrate up --dry-run
 migrate up
 ```
 
 `--dry-run` zeigt die Hooks für den Erfolgsfall an, ohne sie auszuführen. Mit `data_sources` führt jede Datenbank ihre Hooks unabhängig aus.
-
-Hooks derselben Phase laufen in der Reihenfolge der Konfiguration.
-
-| Geltungsbereich | `up` | `down` |
-| --- | --- | --- |
-| Gesamter Lauf | `before_up`, `after_up`, `after_up_error` | `before_down`, `after_down`, `after_down_error` |
-| Einzelne Migration | `before_each_up`, `after_each_up`, `after_each_up_error` | `before_each_down`, `after_each_down`, `after_each_down_error` |
-
-- `sql` führt eine eigenständige `.sql`-Datei aus. Schließe Anweisungen mit einem Semikolon ab.
-- `script` führt eine JS-, TS- oder MJS-Datei aus, die die synchrone Funktion `run(db, event)` exportiert. `event` ist schreibgeschützt.
-- `command` erwartet eine Argumentliste wie `["./scripts/notify.sh", "up"]`. Der Befehl erbt die Umgebung. `working_dir` gibt sein Arbeitsverzeichnis an.
 
 Relative SQL- und Skriptpfade sowie `working_dir` beziehen sich auf das Verzeichnis der Konfigurationsdatei. Jeder Hook hat genau eine Ausführungsart. `timeout`, beispielsweise `5s`, begrenzt einen Hook. `error_hook_timeout` begrenzt die gesamte Fehlerphase und beträgt standardmäßig `30s`.
 

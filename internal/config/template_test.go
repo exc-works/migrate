@@ -59,8 +59,8 @@ func TestTemplateMatrixRoundTrips(t *testing.T) {
 					if format == FormatJSON && !json.Valid(data) {
 						t.Fatal("JSON template is not strict JSON")
 					}
-					if format == FormatYAML && !strings.Contains(string(data), "#") {
-						t.Fatal("YAML template has no comments")
+					if format == FormatYAML && !strings.Contains(string(data), "# hooks:") {
+						t.Fatal("YAML template has no commented hook example")
 					}
 					filename := "config." + format
 					var decoded FileConfig
@@ -98,6 +98,60 @@ func TestTemplateEscapingAndProxyAuthentication(t *testing.T) {
 		if !reflect.DeepEqual(cfg, decoded) {
 			t.Fatal("template values changed during escaping")
 		}
+	}
+}
+
+func TestTemplateIncludesAllHookPhaseExamples(t *testing.T) {
+	cfg, err := BuildTemplate(TemplateOptions{HookExamples: true})
+	if err != nil || cfg.Hooks == nil {
+		t.Fatalf("generate hook examples: %v", err)
+	}
+	phaseSlots := cfg.Hooks.phaseSlots()
+	if len(phaseSlots) != 12 {
+		t.Fatalf("expected 12 hook phases, got %d", len(phaseSlots))
+	}
+	kinds := make(map[string]bool)
+	if err := validateHooksStructure(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, slot := range phaseSlots {
+		if len(*slot.items) == 0 {
+			t.Fatalf("missing example for %s", slot.name)
+		}
+		for _, item := range *slot.items {
+			kinds[item.Kind()] = true
+		}
+	}
+	for _, kind := range []string{HookKindSQL, HookKindScript, HookKindCommand} {
+		if !kinds[kind] {
+			t.Fatalf("missing example for %s", kind)
+		}
+	}
+	for _, format := range []string{FormatYAML, FormatJSON} {
+		data, err := RenderTemplate(cfg, format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded FileConfig
+		if err := decodeConfig("config."+format, data, &decoded, false); err != nil || !reflect.DeepEqual(decoded.Hooks, cfg.Hooks) {
+			t.Fatalf("%s hook examples did not round trip: %v", format, err)
+		}
+	}
+
+	cfgWithoutHooks := cfg
+	cfgWithoutHooks.Hooks = nil
+	data, err := RenderTemplate(cfgWithoutHooks, FormatYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, comment, found := strings.Cut(string(data), "# hooks:")
+	if !found {
+		t.Fatal("missing commented hook examples")
+	}
+	active := strings.ReplaceAll("hooks:"+comment, "\n# ", "\n")
+	var decoded FileConfig
+	if err := decodeConfig(DefaultYAMLFilename, []byte(active), &decoded, false); err != nil || !reflect.DeepEqual(decoded.Hooks, cfg.Hooks) {
+		t.Fatalf("commented YAML examples did not round trip after uncommenting: %v", err)
 	}
 }
 
