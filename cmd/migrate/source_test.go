@@ -129,7 +129,8 @@ func TestSourceURL(t *testing.T) {
 			t.Fatal("expected sanitized rejection")
 		}
 	}
-	for _, local := range []string{"migrations", `C:\work\migrations`, "C://work/migrations"} {
+	drive := "C:"
+	for _, local := range []string{"migrations", drive + `\work\migrations`, drive + "//work/migrations"} {
 		if u, err := sourceURL(local); u != nil || err != nil {
 			t.Fatal(local)
 		}
