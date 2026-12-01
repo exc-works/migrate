@@ -26,6 +26,15 @@ type Location struct {
 	MaxTotalBytes int64
 }
 
+// GitHub returns Git tree modes as octal strings. Both regular file modes
+// identify blobs. Symlinks (120000) and submodules (160000) are rejected.
+// https://docs.github.com/en/rest/git/trees#get-a-tree
+const (
+	modeDirectory      = "040000"
+	modeRegularFile    = "100644"
+	modeExecutableFile = "100755"
+)
+
 type entry struct {
 	Path string
 	Mode string
@@ -46,7 +55,12 @@ func validSHA(s string) bool {
 	return err == nil
 }
 
-// Open resolves the ref once and downloads ordinary files by immutable object ID.
+// Open resolves the ref to its root tree once, then follows directory entries
+// to loc.Directory. It loads that subtree, including script dependencies, into
+// a read-only filesystem. Each directory listing and file body is fetched by SHA,
+// so a moving branch cannot mix files from different commits.
+// The tree and blob endpoints scope downloads to the selected directory;
+// GitHub's source archive endpoint packages the entire repository at the ref.
 // The supplied client's transport may authenticate requests to api.github.com.
 func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSource, error) {
 	var empty migrate.FSSource
@@ -82,7 +96,7 @@ func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSou
 		}
 		tree = ""
 		for _, item := range items {
-			if item.Path == part && item.Mode == "040000" {
+			if item.Path == part && item.Mode == modeDirectory {
 				tree = item.SHA
 				break
 			}
@@ -166,11 +180,11 @@ func (r *reader) walk(ctx context.Context, sha, prefix string, b *snapshot.Build
 			return errors.New("invalid GitHub tree entry")
 		}
 		switch item.Mode {
-		case "040000":
+		case modeDirectory:
 			if err := r.walk(ctx, item.SHA, name+"/", b); err != nil {
 				return err
 			}
-		case "100644", "100755":
+		case modeRegularFile, modeExecutableFile:
 			body, err := r.get(ctx, "git/blobs/"+item.SHA, "application/vnd.github.raw+json")
 			if err != nil {
 				return err
