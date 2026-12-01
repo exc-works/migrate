@@ -16,11 +16,21 @@ import (
 	"github.com/exc-works/migrate/internal/snapshot"
 )
 
+const (
+	ModeTree = "tree"
+	ModeZIP  = "zip"
+)
+
 type Location struct {
-	Owner     string
-	Repo      string
-	Directory string
-	Ref       string
+	// Mode selects individual blobs (tree, the default) or a repository archive (zip).
+	Mode string
+	// MaxArchiveBytes caps the downloaded ZIP before extracting the selected directory.
+	// Zero uses 256 MiB.
+	MaxArchiveBytes int64
+	Owner           string
+	Repo            string
+	Directory       string
+	Ref             string
 
 	// MaxTotalBytes limits the combined size of the files. Zero uses 64 MiB.
 	MaxTotalBytes int64
@@ -57,12 +67,7 @@ func validSHA(s string) bool {
 	return err == nil
 }
 
-// Open resolves the ref to its root tree once, then follows directory entries
-// to loc.Directory. It loads that subtree, including script dependencies, into
-// a read-only filesystem. Each directory listing and file body is fetched by SHA,
-// so a moving branch cannot mix files from different commits.
-// The tree and blob endpoints scope downloads to the selected directory;
-// GitHub's source archive endpoint packages the entire repository at the ref.
+// Open resolves the ref once and loads the selected directory from that commit.
 // The supplied client's transport may authenticate requests to api.github.com.
 func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSource, error) {
 	var empty migrate.FSSource
@@ -73,6 +78,15 @@ func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSou
 	}
 	if client == nil || !snapshot.ValidPath(loc.Directory) || loc.Ref == "" || loc.Ref == "." || loc.Ref == ".." {
 		return empty, errors.New("invalid GitHub migration location")
+	}
+	switch loc.Mode {
+	case "", ModeTree:
+	case ModeZIP:
+		if loc.MaxArchiveBytes < 0 {
+			return empty, errors.New("MaxArchiveBytes must be non-negative")
+		}
+	default:
+		return empty, errors.New("unsupported GitHub source mode; choose tree or zip")
 	}
 	b, err := snapshot.New(loc.MaxTotalBytes, loc.MaxEntries)
 	if err != nil {
@@ -85,6 +99,7 @@ func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSou
 	}
 	r.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	var commit struct {
+		SHA    string
 		Commit struct{ Tree struct{ SHA string } }
 	}
 	if err := r.metadata(ctx, "commits/"+url.PathEscape(loc.Ref), &commit); err != nil {
@@ -108,7 +123,18 @@ func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSou
 		}
 	}
 
-	if err := r.walk(ctx, tree, "", b); err != nil {
+	if loc.Mode == ModeZIP {
+		if !validSHA(tree) {
+			return empty, errors.New("invalid GitHub tree SHA")
+		}
+		if !validSHA(commit.SHA) {
+			return empty, errors.New("invalid GitHub commit SHA")
+		}
+		err = r.loadZIP(ctx, commit.SHA, tree, loc, b)
+	} else {
+		err = r.walk(ctx, tree, "", b, r.addBlob)
+	}
+	if err != nil {
 		return empty, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -117,7 +143,7 @@ func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSou
 	return b.Finish()
 }
 
-func (r *reader) get(ctx context.Context, endpoint, accept string) (io.ReadCloser, error) {
+func (r *reader) request(ctx context.Context, endpoint, accept string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+endpoint, nil)
 	if err != nil {
 		return nil, errors.New("invalid GitHub API request")
@@ -130,12 +156,22 @@ func (r *reader) get(ctx context.Context, endpoint, accept string) (io.ReadClose
 		}
 		return nil, errors.New("GitHub migration request failed")
 	}
+	return res, nil
+}
+
+func (r *reader) get(ctx context.Context, endpoint, accept string) (io.ReadCloser, error) {
+	res, err := r.request(ctx, endpoint, accept)
+	if err != nil {
+		return nil, err
+	}
 	if res.StatusCode != http.StatusOK {
 		res.Body.Close()
 		return nil, fmt.Errorf("GitHub migration request returned HTTP %d; check repository, ref and read permission", res.StatusCode)
 	}
 	return res.Body, nil
 }
+
+var errMetadataTooLarge = errors.New("oversized GitHub metadata")
 
 func (r *reader) metadata(ctx context.Context, endpoint string, out any) error {
 	body, err := r.get(ctx, endpoint, "application/vnd.github+json")
@@ -144,8 +180,11 @@ func (r *reader) metadata(ctx context.Context, endpoint string, out any) error {
 	}
 	defer body.Close()
 	data, err := io.ReadAll(io.LimitReader(body, snapshot.MaxFile+1))
-	if err != nil || len(data) > snapshot.MaxFile || json.Unmarshal(data, out) != nil {
-		return errors.New("invalid or oversized GitHub metadata")
+	if len(data) > snapshot.MaxFile {
+		return errMetadataTooLarge
+	}
+	if err != nil || json.Unmarshal(data, out) != nil {
+		return errors.New("invalid GitHub metadata")
 	}
 	return nil
 }
@@ -154,10 +193,7 @@ func (r *reader) tree(ctx context.Context, sha string) ([]entry, error) {
 	if !validSHA(sha) {
 		return nil, errors.New("invalid GitHub tree SHA")
 	}
-	var t struct {
-		Tree      []entry
-		Truncated bool
-	}
+	var t treeListing
 	if err := r.metadata(ctx, "git/trees/"+sha, &t); err != nil {
 		return nil, err
 	}
@@ -167,7 +203,23 @@ func (r *reader) tree(ctx context.Context, sha string) ([]entry, error) {
 	return t.Tree, nil
 }
 
-func (r *reader) walk(ctx context.Context, sha, prefix string, b *snapshot.Builder) error {
+type treeListing struct {
+	Tree      []entry
+	Truncated bool
+}
+
+type addFile func(context.Context, string, string, *snapshot.Builder) error
+
+func (r *reader) addBlob(ctx context.Context, name, sha string, b *snapshot.Builder) error {
+	body, err := r.get(ctx, "git/blobs/"+sha, "application/vnd.github.raw+json")
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	return b.Add(name, body)
+}
+
+func (r *reader) walk(ctx context.Context, sha, prefix string, b *snapshot.Builder, add addFile) error {
 	items, err := r.tree(ctx, sha)
 	if err != nil {
 		return err
@@ -183,17 +235,11 @@ func (r *reader) walk(ctx context.Context, sha, prefix string, b *snapshot.Build
 		}
 		switch item.Mode {
 		case modeDirectory:
-			if err := r.walk(ctx, item.SHA, name+"/", b); err != nil {
+			if err := r.walk(ctx, item.SHA, name+"/", b, add); err != nil {
 				return err
 			}
 		case modeRegularFile, modeExecutableFile:
-			body, err := r.get(ctx, "git/blobs/"+item.SHA, "application/vnd.github.raw+json")
-			if err != nil {
-				return err
-			}
-			err = b.Add(name, body)
-			body.Close()
-			if err != nil {
+			if err := add(ctx, name, item.SHA, b); err != nil {
 				return err
 			}
 		default:

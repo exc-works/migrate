@@ -72,14 +72,27 @@ func prepareSource(ctx context.Context, c *config.FileConfig) (source.MigrationS
 	defer cancel()
 	dir := strings.TrimPrefix(u.Path, "/")
 	if u.Scheme == "github" {
+		mode := c.GitHubSourceMode
+		if override, ok := os.LookupEnv("MIGRATE_GITHUB_SOURCE_MODE"); ok {
+			mode = override
+		}
+		var maxArchive int64
+		if mode == githubsource.ModeZIP {
+			maxArchive, err = remoteSourceLimit(c.GitHubSourceMaxArchiveBytes, "github_source_max_archive_bytes", "MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES")
+			if err != nil {
+				return nil, err
+			}
+		}
 		repo, subdir, _ := strings.Cut(dir, "/")
 		return githubsource.Open(ctx, &http.Client{Transport: githubAuth(os.Getenv("GITHUB_TOKEN"))}, githubsource.Location{
-			MaxTotalBytes: maxTotal,
-			MaxEntries:    maxEntries,
-			Owner:         u.Host,
-			Repo:          repo,
-			Directory:     strings.TrimSuffix(subdir, "/"),
-			Ref:           u.Fragment,
+			Mode:            mode,
+			MaxArchiveBytes: maxArchive,
+			MaxTotalBytes:   maxTotal,
+			MaxEntries:      maxEntries,
+			Owner:           u.Host,
+			Repo:            repo,
+			Directory:       strings.TrimSuffix(subdir, "/"),
+			Ref:             u.Fragment,
 		})
 	}
 	if u.Fragment != "" {

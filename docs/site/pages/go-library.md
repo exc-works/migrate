@@ -127,3 +127,5 @@ The S3 equivalent is `s3.Open(ctx, s3Client, s3.Location{Bucket: bucket, Prefix:
 Set `MaxTotalBytes: 128 << 20` in `github.Location` or `s3.Location` to allow 128 MiB per directory. Zero selects 64 MiB. Direct library calls use the supplied location value independently of CLI environment overrides.
 
 Set `Location.MaxEntries` on either provider to raise the default 10,000-entry limit for a large directory.
+
+Set `Mode: github.ModeZIP` in `github.Location` to download one repository archive at the pinned commit. Set `MaxArchiveBytes` to change the 256 MiB download limit. GitHub API calls use your authenticated client. The HTTPS download from `codeload.github.com` uses the default HTTP transport with a fresh request. The selected files must match their Git blobs.
