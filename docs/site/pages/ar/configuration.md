@@ -298,3 +298,12 @@ migrate -w ./deploy -c configs/dev.yml status
 ```
 
 يحدد `-w` البحث ويستبدل `working_directory`. المسار النسبي `migration_source` يبدأ منه؛ `-c` وحده لا يغيره. مسارات ملفات SSH النسبية تبدأ من مجلد ملف الإعدادات.
+
+## مصادر الترحيل البعيدة {#remote-migration-directories}
+
+حدّد في `migration_source` مجلدًا في GitHub عند التزام معيّن، أو بادئة في S3 مخصّصة لإصدار واحد. تُنزّل الأداة أرشيف ZIP عبر واجهة GitHub افتراضيًا. استخدم `github.transport: ssh` للاستفادة من إعدادات OpenSSH لحساب التشغيل. يعتمد S3 على سلسلة بيانات الاعتماد في AWS SDK. تتشارك قواعد البيانات الملفات المنزّلة وتنفّذ كل قاعدة خطة الترحيل والإجراءات الخاصة بها.
+
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+# migration_source: "s3://acme-releases/payments/v1.8.0/migrations/"
+```

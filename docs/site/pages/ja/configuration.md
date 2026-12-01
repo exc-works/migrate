@@ -298,3 +298,12 @@ migrate -w ./deploy -c configs/dev.yml status
 ```
 
 `-w` から設定ファイルを検索し、設定内の `working_directory` も上書きします。相対的な `migration_source` は作業ディレクトリ基準です。`-c configs/dev.yml` だけでは基準は変わりません。SSH ファイルの相対パスは設定ファイルのディレクトリ基準です。
+
+## リモートのマイグレーション取得元 {#remote-migration-directories}
+
+`migration_source` には、特定のコミットの GitHub ディレクトリ、またはリリースごとの S3 プレフィックスを指定できます。GitHub では既定で API 経由の ZIP を使用します。`github.transport: ssh` を選ぶと実行ユーザーの OpenSSH 設定を利用します。S3 では AWS SDK の認証情報チェーンを使用します。複数のデータベースはダウンロード結果を共有し、それぞれの適用履歴に従ってマイグレーションとフックを実行します。
+
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+# migration_source: "s3://acme-releases/payments/v1.8.0/migrations/"
+```

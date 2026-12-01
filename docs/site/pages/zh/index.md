@@ -12,6 +12,14 @@ hero:
       text: 浏览文档
       link: ./guide
 features:
+  - title: "选择迁移文件来源"
+    details: "从本地目录、GitHub 或 S3 读取同一份发布内容，各目标库按自己的历史执行待运行版本。"
+    link: "./configuration#remote-migration-directories"
+    linkText: "选择迁移来源"
+  - title: "在迁移中执行 Hook"
+    details: "在事务提交前校验回填结果，在执行完成后写入审计记录，或在失败时通知部署人员。"
+    link: "./configuration#lifecycle-hooks"
+    linkText: "配置生命周期 Hook"
   - title: 多种数据库，一套工具
     details: 支持 PostgreSQL、MySQL、MariaDB、SQLite、Oracle、SQL Server、ClickHouse、TiDB 和 Redshift。
     link: ./databases

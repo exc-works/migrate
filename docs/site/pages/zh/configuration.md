@@ -28,7 +28,7 @@ schema_name: migration_schema
 | `dialect` | 数据库类型，见[支持的名称](./databases#aliases) | `postgres` |
 | `data_source_name` | 数据库连接字符串；与 `data_sources` 选择其一 | 单库时必填 |
 | `data_sources` | 多个数据库的名称和连接设置，见[多数据库配置](#multiple-databases) | 不启用 |
-| `migration_source` | 迁移文件目录 | `migrations` |
+| `migration_source` | 本地迁移目录、GitHub 目录或 S3 前缀 | `migrations` |
 | `schema_name` | 迁移历史表名称 | `migration_schema` |
 | `working_directory` | 查找迁移文件的起始目录 | 当前目录 |
 | `migrate_out_of_order` | 是否执行低于已应用版本的待执行版本 | `false` |
@@ -343,6 +343,8 @@ SSH 私钥等文件的相对路径则从配置文件所在目录查找。
 
 配置完成后，可以[编写第一条 SQL 迁移](./sql-migrations)，或设置[脚本执行限制](./script-transactions)。
 
+<a id="remote-migration-directories"></a>
+
 ## 远程迁移目录
 
 `migration_source` 支持 `github://acme/payments/db/migrations#v1.8.0` 和 `s3://acme-releases/payments/v1.8.0/migrations/`。GitHub 支持分支、tag 和 commit SHA，固定 SHA 可以复现一次发布。S3 发布时，先上传完整目录，再切换配置，已发布的前缀应保持只读。
@@ -386,3 +388,33 @@ github:
 运行环境需要在 PATH 上提供 Git 和 OpenSSH。请提前为运行账号配置主机信任，并确保它能访问所用的密钥或 agent。如果平时使用 `git@github-work:acme/payments.git`，在 `github` 下增加 `ssh: {host: github-work}`。别名应解析为 `github.com` 或 `ssh.github.com`。SSH 传输无需 GitHub API token。
 
 单次部署可以用 `MIGRATE_GITHUB_TRANSPORT=ssh` 覆盖配置。默认传输为 `api`，ZIP/tree 模式与归档大小设置只作用于 API 下载。SSH 将选定版本浅拉取到临时裸仓库，读取所选目录的原始 Git 文件，包括 ZIP 导出时省略的文件。临时磁盘应能容纳本次拉取的提交，其中可能包含迁移目录以外的文件。
+
+## 从 GitHub 执行迁移并记录结果 {#source-and-hook-example}
+
+在空目录中保存以下 `migration_config.yml`。示例从公开仓库的 `v1.9.0` 标签读取三份 SQLite 迁移，使用默认的 ZIP 下载方式。运行本例的 CLI 需要支持远程来源（v1.10.0 起）。
+
+```yaml
+dialect: sqlite
+data_source_name: ./demo.sqlite
+migration_source: "github://exc-works/migrate/integrationtest/testdata_sqlite#v1.9.0"
+hooks:
+  after_up:
+    - name: audit account count
+      sql: hooks/audit.sql
+```
+
+在配置文件旁创建 `hooks` 目录，将以下内容保存为 `hooks/audit.sql`。迁移文件随仓库版本交付，审计 SQL 随部署配置交付。
+
+```sql
+CREATE TABLE IF NOT EXISTS deployment_audit (account_count INTEGER NOT NULL);
+INSERT INTO deployment_audit (account_count) SELECT COUNT(*) FROM accounts;
+```
+
+```sh
+migrate create
+migrate up --dry-run
+migrate up
+migrate status --output json
+```
+
+预演会列出三份迁移和审计 hook。执行后，`status` 显示三个版本均已应用；在 `demo.sqlite` 执行 `SELECT account_count FROM deployment_audit;` 应得到一行，值为 `2`。再次运行 `up` 时计划为空，审计表仍只有一行。使用 `data_sources` 部署多库时，各库共享下载结果，各自按迁移历史执行并触发 hook。

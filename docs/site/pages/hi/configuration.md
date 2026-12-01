@@ -298,3 +298,12 @@ migrate -w ./deploy -c configs/dev.yml status
 ```
 
 `-w` खोज निर्धारित कर `working_directory` बदलता है। सापेक्ष `migration_source` वहीं से है; केवल `-c` आधार नहीं बदलता। सापेक्ष SSH पथ कॉन्फ़िगरेशन फ़ाइल से शुरू होते हैं।
+
+## दूरस्थ माइग्रेशन स्रोत {#remote-migration-directories}
+
+`migration_source` में किसी निश्चित कमिट की GitHub डायरेक्टरी या रिलीज़ के लिए अलग S3 प्रीफ़िक्स दें। डिफ़ॉल्ट रूप से CLI GitHub API से ZIP डाउनलोड करता है। `github.transport: ssh` से CLI चलाने वाले खाते की OpenSSH सेटिंग इस्तेमाल होती है। S3 के लिए AWS SDK की क्रेडेंशियल चेन इस्तेमाल होती है। सभी लक्ष्य डाउनलोड की गई फ़ाइलें साझा करते हैं और हर डेटाबेस अपना प्लान और हुक चलाता है।
+
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+# migration_source: "s3://acme-releases/payments/v1.8.0/migrations/"
+```

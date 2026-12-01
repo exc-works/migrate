@@ -12,6 +12,14 @@ hero:
       text: "Dokumentation lesen"
       link: ./guide
 features:
+  - title: "Migrationsquellen wählen"
+    details: "Ein lokales Verzeichnis, einen GitHub-Stand oder ein S3-Präfix einmal einlesen und pro Datenbank die ausstehenden Versionen anwenden."
+    link: "./configuration#remote-migration-directories"
+    linkText: "Quelle konfigurieren"
+  - title: "Lebenszyklus-Hooks"
+    details: "Daten vor dem Commit prüfen, erfolgreiche Läufe protokollieren oder bei Fehlern eine Meldung auslösen."
+    link: "./configuration#lifecycle-hooks"
+    linkText: "Hooks konfigurieren"
   - title: "Viele Datenbanken, ein Werkzeug"
     details: "PostgreSQL, MySQL, MariaDB, SQLite, Oracle, SQL Server, ClickHouse, TiDB und Redshift."
     link: "./databases"

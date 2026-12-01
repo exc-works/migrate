@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-01
+
+### Added
+
+- Load migrations and script helpers from a GitHub directory at a branch, tag or commit. The API transport downloads a ZIP by default. Select `github.mode: tree` for raw Git blobs or `github.transport: ssh` to use the deployment account’s OpenSSH configuration.
+- Read a versioned S3 prefix with AWS SDK credentials. Each object read is conditional on its listed ETag. Multi-database commands prepare one snapshot before opening target connections, then apply each database’s pending versions.
+- Open remote sources from Go with `source/github.Open`, `source/github.OpenSSH` and `source/s3.Open`. Configure entry and content limits for larger migration histories.
+
+### Documentation
+
+- The [deployment walkthrough](https://exc-works.github.io/migrate/configuration#source-and-hook-example) pairs a GitHub source with an existing `after_up` SQL hook to record a completed run. Lifecycle hooks shipped in v1.8.0. Version 1.9.0 added `migrate new config --hook-examples`.
+
 ## [1.9.0] - 2026-12-01
 
 ### Added

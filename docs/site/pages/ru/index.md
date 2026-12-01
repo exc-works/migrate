@@ -12,6 +12,14 @@ hero:
       text: "Документация"
       link: ./guide
 features:
+  - title: "Источники миграций"
+    details: "Прочитайте файлы из локального каталога, релиза GitHub или префикса S3 один раз и примените недостающие версии к каждой базе."
+    link: "./configuration#remote-migration-directories"
+    linkText: "Настроить источник"
+  - title: "Хуки жизненного цикла"
+    details: "Проверяйте данные до фиксации транзакции, записывайте результат запуска или отправляйте уведомления о сбоях."
+    link: "./configuration#lifecycle-hooks"
+    linkText: "Настроить хуки"
   - title: "Много баз, один инструмент"
     details: "PostgreSQL, MySQL, MariaDB, SQLite, Oracle, SQL Server, ClickHouse, TiDB и Redshift."
     link: "./databases"

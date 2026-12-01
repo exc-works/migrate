@@ -12,6 +12,14 @@ hero:
       text: 瀏覽文檔
       link: ./guide
 features:
+  - title: "選擇遷移檔案來源"
+    details: "從本機目錄、GitHub 或 S3 讀取同一份發佈內容，各資料庫依自己的歷史記錄執行。"
+    link: "./configuration#remote-migration-directories"
+    linkText: "選擇遷移來源"
+  - title: "執行生命週期 Hooks"
+    details: "在交易提交前驗證資料回填、記錄成功的部署，或在遷移失敗時發出通知。"
+    link: "./configuration#lifecycle-hooks"
+    linkText: "設定 Hooks"
   - title: 多種資料庫，一套工具
     details: 支持 PostgreSQL、MySQL、MariaDB、SQLite、Oracle、SQL Server、ClickHouse、TiDB 和 Redshift。
     link: ./databases

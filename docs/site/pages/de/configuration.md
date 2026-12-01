@@ -298,3 +298,12 @@ migrate -w ./deploy -c configs/dev.yml status
 ```
 
 `-w` bestimmt die Konfigurationssuche und überschreibt `working_directory`. Ein relatives `migration_source` bezieht sich darauf; `-c` allein ändert diesen Bezug nicht. Relative SSH-Dateipfade beziehen sich auf das Verzeichnis der Konfigurationsdatei.
+
+## Remote-Quellen für Migrationen {#remote-migration-directories}
+
+Mit `migration_source` wählen Sie ein GitHub-Verzeichnis an einem bestimmten Commit oder ein versionsgebundenes S3-Präfix. GitHub lädt standardmäßig ein ZIP über die API. Mit `github.transport: ssh` verwendet die CLI die OpenSSH-Konfiguration des ausführenden Kontos. S3 nutzt die Anmeldeinformationen des AWS SDK. Mehrere Zieldatenbanken teilen sich den Download und führen ihre Migrationen und Hooks jeweils separat aus.
+
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+# migration_source: "s3://acme-releases/payments/v1.8.0/migrations/"
+```

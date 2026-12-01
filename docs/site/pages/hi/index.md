@@ -12,6 +12,14 @@ hero:
       text: "दस्तावेज़ पढ़ें"
       link: ./guide
 features:
+  - title: "माइग्रेशन का स्रोत चुनें"
+    details: "स्थानीय डायरेक्टरी, GitHub रिलीज़ या S3 प्रीफ़िक्स से फ़ाइलें एक बार पढ़ें। हर डेटाबेस अपने लंबित संस्करण लागू करता है।"
+    link: "./configuration#remote-migration-directories"
+    linkText: "स्रोत कॉन्फ़िगर करें"
+  - title: "लाइफ़साइकल हुक"
+    details: "कमिट से पहले डेटा जाँचें, सफल रन का रिकॉर्ड रखें या विफलता पर सूचना भेजें।"
+    link: "./configuration#lifecycle-hooks"
+    linkText: "हुक कॉन्फ़िगर करें"
   - title: "कई डेटाबेस, एक टूल"
     details: "PostgreSQL, MySQL, MariaDB, SQLite, Oracle, SQL Server, ClickHouse, TiDB और Redshift का समर्थन।"
     link: "./databases"

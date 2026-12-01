@@ -342,3 +342,12 @@ migrate -w ./deploy -c configs/dev.yml status
 SSH 私鑰等檔案的相對路徑則從設定檔案所在目錄查找。
 
 設定完成後，可以[編寫第一條 SQL 遷移](./sql-migrations)，或設置[指令碼執行限制](./script-transactions)。
+
+## 遠端遷移來源 {#remote-migration-directories}
+
+將 `migration_source` 設為 GitHub 中指定版本的目錄，或 S3 中專屬於該版本的前綴。GitHub 預設以 API 下載 ZIP，也可用 `github.transport: ssh` 沿用執行帳號的 OpenSSH 設定。S3 使用 AWS SDK 的憑證鏈。多個資料庫共用同一次下載，各自執行遷移與 Hook。
+
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+# migration_source: "s3://acme-releases/payments/v1.8.0/migrations/"
+```
