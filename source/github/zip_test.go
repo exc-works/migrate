@@ -50,6 +50,7 @@ func TestOpenZIP(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name      string
+		mode      string
 		redirect  string
 		truncated bool
 		limit     int64
@@ -58,8 +59,8 @@ func TestOpenZIP(t *testing.T) {
 		entries   []entry
 		wantErr   string
 	}{
-		{name: "one download for all files", redirect: "https://codeload.github.com/example/demo/legacy.zip?token=fixture", limit: int64(len(archive)), total: 2 * int64(len(data))},
-		{name: "truncated recursive listing", truncated: true},
+		{name: "default downloads one archive for all files", redirect: "https://codeload.github.com/example/demo/legacy.zip?token=fixture", limit: int64(len(archive)), total: 2 * int64(len(data))},
+		{name: "truncated recursive listing", mode: ModeZIP, truncated: true},
 		{name: "archive byte limit", limit: int64(len(archive) - 1), wantErr: "downloaded bytes"},
 		{name: "selected byte limit", total: 1, wantErr: "total bytes"},
 		{name: "invalid zip", archive: "invalid", wantErr: "invalid GitHub ZIP"},
@@ -126,7 +127,7 @@ func TestOpenZIP(t *testing.T) {
 				}
 				return response(200, body), nil
 			})}
-			loc := Location{Owner: "example", Repo: "demo", Directory: "db", Ref: "release", Mode: ModeZIP, MaxArchiveBytes: tc.limit, MaxTotalBytes: tc.total}
+			loc := Location{Owner: "example", Repo: "demo", Directory: "db", Ref: "release", Mode: tc.mode, MaxArchiveBytes: tc.limit, MaxTotalBytes: tc.total}
 			src, err := Open(context.Background(), client, loc)
 			left, readErr := os.ReadDir(tmp)
 			if readErr != nil || len(left) != 0 {

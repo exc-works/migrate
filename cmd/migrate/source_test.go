@@ -165,7 +165,7 @@ func TestSourceURL(t *testing.T) {
 
 func TestGitHubArchiveSettings(t *testing.T) {
 	dir := t.TempDir()
-	writeCLIFile(t, filepath.Join(dir, "config.yml"), "dialect: sqlite\ndata_source_name: demo.db\nmigration_source: github://example/demo/db#release\ngithub:\n  mode: zip\n  max_archive_bytes: -1\n", 0600)
+	writeCLIFile(t, filepath.Join(dir, "config.yml"), "dialect: sqlite\ndata_source_name: demo.db\nmigration_source: github://example/demo/db#release\ngithub:\n  max_archive_bytes: -1\n", 0600)
 	for _, key := range []string{"MIGRATE_GITHUB_SOURCE_MODE", "MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {

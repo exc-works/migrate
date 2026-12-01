@@ -34,7 +34,7 @@ func TestOpenTreeBySHA(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(s))}, nil
 	})}
-	loc := Location{Owner: "example", Repo: "demo", Directory: "db", Ref: "release"}
+	loc := Location{Owner: "example", Repo: "demo", Directory: "db", Ref: "release", Mode: ModeTree}
 	src, err := Open(context.Background(), client, loc)
 	if err != nil {
 		t.Fatal(err)

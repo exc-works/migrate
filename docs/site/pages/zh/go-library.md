@@ -109,4 +109,4 @@ Go 调用方可导入 `github.com/exc-works/migrate/source/github` 或 `github.c
 
 GitHub 和 S3 的 `Location.MaxEntries` 均可调整条目数上限，例如 `MaxEntries: 50000`，零值采用默认的 10000。
 
-在 `github.Location` 中设置 `Mode: github.ModeZIP` 可一次下载固定提交的仓库归档。通过 `MaxArchiveBytes` 可调整默认 256 MiB 的下载上限。GitHub API 使用调用方的认证 client，向 `codeload.github.com` 下载归档时使用默认 HTTP transport 发起独立的 HTTPS 请求。所选文件的内容必须与 Git blob 一致。
+`github.Open` 默认一次下载固定提交的仓库归档。在 `github.Location` 中设置 `Mode: github.ModeTree` 可逐个获取所选文件。通过 `MaxArchiveBytes` 可调整默认 256 MiB 的下载上限。GitHub API 使用调用方的认证 client，向 `codeload.github.com` 下载归档时使用默认 HTTP transport 发起独立的 HTTPS 请求。所选文件的内容必须与 Git blob 一致。

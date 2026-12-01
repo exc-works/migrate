@@ -2,6 +2,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -17,12 +18,13 @@ import (
 )
 
 const (
-	ModeTree = "tree"
-	ModeZIP  = "zip"
+	ModeTree    = "tree"
+	ModeZIP     = "zip"
+	DefaultMode = ModeZIP
 )
 
 type Location struct {
-	// Mode selects individual blobs (tree, the default) or a repository archive (zip).
+	// Mode selects a repository archive (zip, the default) or individual blobs (tree).
 	Mode string
 	// MaxArchiveBytes caps the downloaded ZIP before extracting the selected directory.
 	// Zero uses 256 MiB.
@@ -79,8 +81,9 @@ func Open(ctx context.Context, client *http.Client, loc Location) (migrate.FSSou
 	if client == nil || !snapshot.ValidPath(loc.Directory) || loc.Ref == "" || loc.Ref == "." || loc.Ref == ".." {
 		return empty, errors.New("invalid GitHub migration location")
 	}
+	loc.Mode = cmp.Or(loc.Mode, DefaultMode)
 	switch loc.Mode {
-	case "", ModeTree:
+	case ModeTree:
 	case ModeZIP:
 		if loc.MaxArchiveBytes < 0 {
 			return empty, errors.New("MaxArchiveBytes must be non-negative")

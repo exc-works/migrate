@@ -371,15 +371,14 @@ Use a non-negative integer in bytes. Zero selects the 64 MiB default, including 
 
 For longer migration histories, set `migration_source_max_entries: 50000` in YAML (or the equivalent JSON field), or run `MIGRATE_SOURCE_MAX_ENTRIES=50000 migrate up`. Files and directories under the selected root count towards this limit, including script helpers. Raising the limit also permits more S3 continuation requests for large paginated listings. Zero selects the default.
 
-For a directory with many migration files, configure the project-level `github` object. This example selects ZIP downloads with a 512 MiB limit. JSON uses the same nested fields.
+GitHub sources use ZIP by default. Set an optional archive size limit in the project-level `github` object. This example allows 512 MiB. JSON uses the same nested fields.
 
 ```yaml
 migration_source: "github://acme/payments/db/migrations#v1.8.0"
 github:
-  mode: zip
   max_archive_bytes: 536870912
 ```
 
-To enable ZIP downloads for one deployment, run `MIGRATE_GITHUB_SOURCE_MODE=zip migrate up`. The default `tree` mode fetches individual files and is useful when migrations occupy a small part of a large repository.
+When migrations occupy a small part of a large repository, set `github.mode` to `tree` to fetch those files individually, or run `MIGRATE_GITHUB_SOURCE_MODE=tree migrate up` for one deployment.
 
 ZIP mode downloads the whole repository at the resolved commit once, checks the selected directory against its Git tree, and removes the temporary archive before migration. The archive download limit defaults to 256 MiB. Set `github.max_archive_bytes` or override it with `MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES` (bytes, zero selects the default). The selected directory still has its own entry and uncompressed size limits. If Git archive attributes omit or rewrite migration files, use `tree`.
