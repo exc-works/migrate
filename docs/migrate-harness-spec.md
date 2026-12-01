@@ -17,6 +17,7 @@
 11. [10-multi-database-migrations.md](./spec/10-multi-database-migrations.md)（同一套迁移并发执行到多库的技术方案）
 12. [11-multi-database-pr-stack.md](./spec/11-multi-database-pr-stack.md)（多库编排 PR stack 与分层验收计划）
 13. [12-lifecycle-hooks.md](./spec/12-lifecycle-hooks.md)（Run 级与 Step 级生命周期 Hook 技术方案）
+14. [13-remote-migration-sources.md](./spec/13-remote-migration-sources.md)（GitHub 与 S3 只读迁移来源提案）
 
 ## 使用方式
 
