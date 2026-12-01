@@ -372,3 +372,17 @@ github:
 仓库很大而迁移目录较小时，可将 `github.mode` 设为 `tree` 以逐个读取所选文件。单次部署可运行 `MIGRATE_GITHUB_SOURCE_MODE=tree migrate up`。
 
 ZIP 模式一次下载固定提交的整个仓库，只读取归档里的指定目录，在执行迁移前删除临时归档。归档下载上限默认 256 MiB，可通过 `github.max_archive_bytes` 或优先的环境变量 `MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES` 按字节调整，零值采用默认值。所选目录仍有独立的条目数和解压后内容总量上限。ZIP 以归档内实际存在的文件及其内容为准，包括 Git 归档属性产生的省略或替换。需要提交中的原始文件时，显式使用 `tree`。
+
+### 通过 SSH 读取 GitHub 仓库
+
+部署账号已经可以通过 SSH 读取仓库时，可直接复用它的 OpenSSH 配置：
+
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+github:
+  transport: ssh
+```
+
+运行环境需要在 PATH 上提供 Git 和 OpenSSH。请提前为运行账号配置主机信任，并确保它能访问所用的密钥或 agent。如果平时使用 `git@github-work:acme/payments.git`，在 `github` 下增加 `ssh: {host: github-work}`。别名应解析为 `github.com` 或 `ssh.github.com`。SSH 传输无需 GitHub API token。
+
+单次部署可以用 `MIGRATE_GITHUB_TRANSPORT=ssh` 覆盖配置。默认传输为 `api`，ZIP/tree 模式与归档大小设置只作用于 API 下载。SSH 将选定版本浅拉取到临时裸仓库，读取所选目录的原始 Git 文件，包括 ZIP 导出时省略的文件。临时磁盘应能容纳本次拉取的提交，其中可能包含迁移目录以外的文件。

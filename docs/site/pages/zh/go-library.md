@@ -110,3 +110,5 @@ Go 调用方可导入 `github.com/exc-works/migrate/source/github` 或 `github.c
 GitHub 和 S3 的 `Location.MaxEntries` 均可调整条目数上限，例如 `MaxEntries: 50000`，零值采用默认的 10000。
 
 `github.Open` 默认一次下载固定提交的仓库归档。在 `github.Location` 中设置 `Mode: github.ModeTree` 可逐个获取所选文件。通过 `MaxArchiveBytes` 可调整默认 256 MiB 的下载上限。GitHub API 使用调用方的认证 client，向 `codeload.github.com` 下载归档时使用默认 HTTP transport 发起独立的 HTTPS 请求。快照使用归档中实际导出的目录内容。
+
+调用 `github.OpenSSH(ctx, loc, github.SSHOptions{})` 可复用运行账号的 OpenSSH 配置。需要指定 Host 别名时传入 `github.SSHOptions{Host: "github-work"}`。返回的快照沿用目录条目数和内容总量上限，可供多个数据库服务共用。

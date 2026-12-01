@@ -19,8 +19,14 @@ var configValidator = validator.New(validator.WithRequiredStructEnabled())
 
 // GitHubConfig controls how the CLI reads a GitHub migration source.
 type GitHubConfig struct {
-	Mode            string `json:"mode,omitempty" yaml:"mode,omitempty"`
-	MaxArchiveBytes int64  `json:"max_archive_bytes,omitempty" yaml:"max_archive_bytes,omitempty"`
+	Transport       string          `json:"transport,omitempty" yaml:"transport,omitempty"`
+	SSH             GitHubSSHConfig `json:"ssh,omitzero" yaml:"ssh,omitempty"`
+	Mode            string          `json:"mode,omitempty" yaml:"mode,omitempty"`
+	MaxArchiveBytes int64           `json:"max_archive_bytes,omitempty" yaml:"max_archive_bytes,omitempty"`
+}
+
+type GitHubSSHConfig struct {
+	Host string `json:"host,omitempty" yaml:"host,omitempty"`
 }
 
 // FileConfig is the YAML or JSON configuration for a migration project.
