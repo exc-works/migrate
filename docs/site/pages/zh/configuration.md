@@ -361,6 +361,15 @@ MIGRATE_SOURCE_MAX_TOTAL_BYTES=134217728 migrate up
 
 迁移历史较长时，可在 YAML 或 JSON 中设置 `migration_source_max_entries`，或在部署时执行 `MIGRATE_SOURCE_MAX_ENTRIES=50000 migrate up`。条目包括所选目录下的文件和子目录，辅助脚本也计入。调高此值也允许大型 S3 列表继续翻页。环境变量优先，零值选用默认上限。
 
-迁移文件较多时，可在 YAML 中设置 `github_source_mode: zip`，JSON 使用同名字段。只需在单次部署启用时，运行 `MIGRATE_GITHUB_SOURCE_MODE=zip migrate up`。默认的 `tree` 模式逐个获取文件，适合仓库很大、迁移目录较小的情况。
+迁移文件较多时，可在项目级 `github` 节点配置下载方式。以下示例启用 ZIP，并将压缩包上限设为 512 MiB。JSON 使用相同的嵌套结构。
 
-ZIP 模式一次下载固定提交的整个仓库，按 Git 文件清单校验所选目录，在执行迁移前删除临时归档。归档下载上限默认 256 MiB，可通过 `github_source_max_archive_bytes` 或优先的环境变量 `MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES` 按字节调整，零值采用默认值。所选目录仍有独立的条目数和解压后内容总量上限。如果 Git 归档属性会忽略或改写迁移文件，请使用 `tree` 模式。
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+github:
+  mode: zip
+  max_archive_bytes: 536870912
+```
+
+只需在单次部署启用 ZIP 时，运行 `MIGRATE_GITHUB_SOURCE_MODE=zip migrate up`。默认的 `tree` 模式逐个获取文件，适合仓库很大、迁移目录较小的情况。
+
+ZIP 模式一次下载固定提交的整个仓库，按 Git 文件清单校验所选目录，在执行迁移前删除临时归档。归档下载上限默认 256 MiB，可通过 `github.max_archive_bytes` 或优先的环境变量 `MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES` 按字节调整，零值采用默认值。所选目录仍有独立的条目数和解压后内容总量上限。如果 Git 归档属性会忽略或改写迁移文件，请使用 `tree` 模式。

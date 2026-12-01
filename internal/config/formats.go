@@ -69,12 +69,20 @@ func decodeConfig(path string, content []byte, cfg *FileConfig, expandEnv bool) 
 		}
 		return invalidYAML(err)
 	}
+	// Early PR examples used flat keys. Report their replacements so a stale
+	// download limit cannot silently fall back to its default.
+	for _, field := range []string{"mode", "max_archive_bytes"} {
+		old := "github_source_" + field
+		if reader.IsSet(old) {
+			return fmt.Errorf("replace %s with github.%s", old, field)
+		}
+	}
 	if cfg.WorkingDirectory != "" {
 		reader.Set("working_directory", resolvedConfigValue(cfg.WorkingDirectory))
 	}
 	// mapstructure converts fractional numbers to integers by truncation.
 	// In particular, a fraction below one would silently select the default limit.
-	for _, key := range []string{"migration_source_max_total_bytes", "migration_source_max_entries", "github_source_max_archive_bytes"} {
+	for _, key := range []string{"migration_source_max_total_bytes", "migration_source_max_entries", "github.max_archive_bytes"} {
 		if n, ok := reader.Get(key).(float64); ok && (math.Trunc(n) != n || n >= 1<<63 || n < 0) {
 			return fmt.Errorf("%s must be a non-negative integer", key)
 		}

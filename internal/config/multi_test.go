@@ -253,3 +253,31 @@ func TestSourceTotalBytesConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		want       GitHubConfig
+		wantErr    string
+	}{
+		{"config.yml", "github: {mode: zip, max_archive_bytes: 1234}", GitHubConfig{"zip", 1234}, ""},
+		{"config.json", `{"github":{"mode":"zip","max_archive_bytes":1234}}`, GitHubConfig{"zip", 1234}, ""},
+		{"config.json", `{}`, GitHubConfig{}, ""},
+		{"config.yml", "github: {max_archive_bytes: 0.5}", GitHubConfig{}, "github.max_archive_bytes"},
+		{"config.json", `{"github":{"max_archive_bytes":0.5}}`, GitHubConfig{}, "github.max_archive_bytes"},
+		{"config.yml", "github_source_mode: zip", GitHubConfig{}, "replace github_source_mode with github.mode"},
+		{"config.json", `{"github_source_max_archive_bytes":1234}`, GitHubConfig{}, "replace github_source_max_archive_bytes with github.max_archive_bytes"},
+	} {
+		var cfg FileConfig
+		err := decodeConfig(tc.name, []byte(tc.data), &cfg, true)
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s: got %v, want %s", tc.data, err, tc.wantErr)
+			}
+			continue
+		}
+		if err != nil || cfg.GitHub != tc.want {
+			t.Errorf("%s: got %+v, %v", tc.data, cfg.GitHub, err)
+		}
+	}
+}

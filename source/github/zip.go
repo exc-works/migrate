@@ -67,7 +67,7 @@ func (r *reader) loadZIP(ctx context.Context, sha, tree string, loc Location, b 
 	if limit == 0 {
 		limit = defaultMaxArchiveBytes
 	}
-	limitErr := fmt.Errorf("GitHub ZIP exceeds %d downloaded bytes; increase MaxArchiveBytes (CLI: github_source_max_archive_bytes) or use tree mode", limit)
+	limitErr := fmt.Errorf("GitHub ZIP exceeds %d downloaded bytes; increase MaxArchiveBytes (CLI: github.max_archive_bytes) or use tree mode", limit)
 	if res.ContentLength > limit {
 		return limitErr
 	}

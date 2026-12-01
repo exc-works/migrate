@@ -72,13 +72,13 @@ func prepareSource(ctx context.Context, c *config.FileConfig) (source.MigrationS
 	defer cancel()
 	dir := strings.TrimPrefix(u.Path, "/")
 	if u.Scheme == "github" {
-		mode := c.GitHubSourceMode
+		mode := c.GitHub.Mode
 		if override, ok := os.LookupEnv("MIGRATE_GITHUB_SOURCE_MODE"); ok {
 			mode = override
 		}
 		var maxArchive int64
 		if mode == githubsource.ModeZIP {
-			maxArchive, err = remoteSourceLimit(c.GitHubSourceMaxArchiveBytes, "github_source_max_archive_bytes", "MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES")
+			maxArchive, err = remoteSourceLimit(c.GitHub.MaxArchiveBytes, "github.max_archive_bytes", "MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES")
 			if err != nil {
 				return nil, err
 			}
