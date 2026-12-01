@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"io/fs"
 	"strings"
 	"testing"
 )
@@ -41,5 +42,37 @@ func TestTotalByteLimit(t *testing.T) {
 	}
 	if err := b.Add("third", strings.NewReader("x")); err == nil || !strings.Contains(err.Error(), "4 total bytes") {
 		t.Fatal(err)
+	}
+}
+
+func TestExplicitDirectoryEntries(t *testing.T) {
+	b, err := New(0, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Add("lib/script.js", strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddDir("lib"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddDir("empty"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddDir("lib"); err == nil {
+		t.Fatal("accepted duplicate directory")
+	}
+	if err := b.AddDir("lib/script.js"); err == nil {
+		t.Fatal("accepted a file as a directory")
+	}
+	if err := b.Add("empty", strings.NewReader("")); err == nil {
+		t.Fatal("accepted a directory as a file")
+	}
+	src, err := b.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := fs.ReadDir(src.FS, "empty"); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
 	}
 }

@@ -80,3 +80,28 @@ func TestOpenTreeBySHA(t *testing.T) {
 		t.Fatal("accepted partial tree")
 	}
 }
+
+func TestInvalidLocationRejectsBeforeRequest(t *testing.T) {
+	base := Location{Owner: "example", Repo: "demo", Directory: "db/migrations", Ref: "feature/release"}
+	client := &http.Client{Transport: transport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("invalid location sent an HTTP request")
+		return nil, nil
+	})}
+	for _, mutate := range []func(*Location){
+		func(l *Location) { l.Owner = "org/project" },
+		func(l *Location) { l.Repo = ".." },
+		func(l *Location) { l.Directory = "../migrations" },
+		func(l *Location) { l.Ref = "" },
+		func(l *Location) { l.Ref = "." },
+		func(l *Location) { l.Mode = "invalid" },
+		func(l *Location) { l.MaxArchiveBytes = -1 },
+		func(l *Location) { l.MaxEntries = -1 },
+		func(l *Location) { l.MaxTotalBytes = -1 },
+	} {
+		loc := base
+		mutate(&loc)
+		if _, err := Open(context.Background(), client, loc); err == nil {
+			t.Fatalf("accepted invalid location: %+v", loc)
+		}
+	}
+}

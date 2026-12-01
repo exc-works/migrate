@@ -4,8 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha1"
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -35,40 +33,31 @@ func zipFixture(t *testing.T, contents map[string]string) string {
 }
 
 func TestOpenZIP(t *testing.T) {
-	root, dir, commit := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	commit := strings.Repeat("3", 40)
 	const data = "SELECT 1;"
 	const name = "V1__init.sql"
-	hash := fmt.Sprintf("%x", sha1.Sum([]byte("blob 9\x00"+data)))
-	entries := []entry{{Path: name, Mode: modeRegularFile, SHA: hash}, {Path: "lib", Mode: modeDirectory, SHA: root}, {Path: "lib/helper.js", Mode: modeExecutableFile, SHA: hash}}
 	archive := zipFixture(t, map[string]string{"db/" + name: data, "db/lib/helper.js": data, "db-other/file": "unrelated"})
-	jsonBody := func(v any) string {
-		b, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
-	}
 	for _, tc := range []struct {
-		name      string
-		mode      string
-		redirect  string
-		truncated bool
-		limit     int64
-		total     int64
-		archive   string
-		entries   []entry
-		wantErr   string
+		name       string
+		mode       string
+		redirect   string
+		emptyDir   bool
+		limit      int64
+		total      int64
+		archive    string
+		maxEntries int64
+		wantErr    string
 	}{
 		{name: "default downloads one archive for all files", redirect: "https://codeload.github.com/example/demo/legacy.zip?token=fixture", limit: int64(len(archive)), total: 2 * int64(len(data))},
-		{name: "truncated recursive listing", mode: ModeZIP, truncated: true},
+		{name: "explicit ZIP", mode: ModeZIP},
+		{name: "empty selected directory", archive: zipFixture(t, map[string]string{"db/": ""}), emptyDir: true},
+		{name: "missing directory", archive: zipFixture(t, map[string]string{"db-other/file": data}), wantErr: "directory not found"},
+		{name: "explicit directories count", archive: zipFixture(t, map[string]string{"db/one/": "", "db/two/": ""}), maxEntries: 1, wantErr: "1 entries"},
 		{name: "archive byte limit", limit: int64(len(archive) - 1), wantErr: "downloaded bytes"},
 		{name: "selected byte limit", total: 1, wantErr: "total bytes"},
 		{name: "invalid zip", archive: "invalid", wantErr: "invalid GitHub ZIP"},
 		{name: "outside redirect", redirect: "https://example.org/archive?token=fixture", wantErr: "invalid GitHub archive redirect"},
-		{name: "missing file", entries: []entry{{Path: "ignored.sql", Mode: modeRegularFile, SHA: hash}}, wantErr: "omits"},
-		{name: "export substitution", entries: []entry{{Path: name, Mode: modeRegularFile, SHA: root}}, wantErr: "differs"},
-		{name: "submodule", entries: []entry{{Path: "module", Mode: "160000", SHA: root}}, wantErr: "unsupported"},
-		{name: "traversal", archive: zipFixture(t, map[string]string{"db/../outside": data}), wantErr: "invalid GitHub archive file"},
+		{name: "traversal", archive: zipFixture(t, map[string]string{"db/../outside": data}), wantErr: "invalid snapshot path"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
@@ -78,10 +67,6 @@ func TestOpenZIP(t *testing.T) {
 			payload := archive
 			if tc.archive != "" {
 				payload = tc.archive
-			}
-			listing := entries
-			if tc.entries != nil {
-				listing = tc.entries
 			}
 			apiCalls, downloads := 0, 0
 			response := func(status int, s string) *http.Response {
@@ -105,16 +90,7 @@ func TestOpenZIP(t *testing.T) {
 				var body string
 				switch key {
 				case "commits/release":
-					body = fmt.Sprintf("{\"sha\":%q,\"commit\":{\"tree\":{\"sha\":%q}}}", commit, root)
-				case "git/trees/" + root:
-					body = jsonBody(treeListing{Tree: []entry{{Path: "db", Mode: modeDirectory, SHA: dir}}})
-				case "git/trees/" + dir + "?recursive=1":
-					body = jsonBody(treeListing{Tree: listing, Truncated: tc.truncated})
-				case "git/trees/" + dir:
-					if !tc.truncated {
-						t.Fatal("unexpected non-recursive request")
-					}
-					body = jsonBody(treeListing{Tree: entries[:1]})
+					body = fmt.Sprintf(`{"sha":%q}`, commit)
 				case "zipball/" + commit:
 					if tc.redirect != "" {
 						res := response(302, "")
@@ -127,7 +103,7 @@ func TestOpenZIP(t *testing.T) {
 				}
 				return response(200, body), nil
 			})}
-			loc := Location{Owner: "example", Repo: "demo", Directory: "db", Ref: "release", Mode: tc.mode, MaxArchiveBytes: tc.limit, MaxTotalBytes: tc.total}
+			loc := Location{Owner: "example", Repo: "demo", Directory: "db", Ref: "release", Mode: tc.mode, MaxArchiveBytes: tc.limit, MaxTotalBytes: tc.total, MaxEntries: tc.maxEntries}
 			src, err := Open(context.Background(), client, loc)
 			left, readErr := os.ReadDir(tmp)
 			if readErr != nil || len(left) != 0 {
@@ -142,12 +118,19 @@ func TestOpenZIP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.emptyDir {
+				files, err := fs.ReadDir(src.FS, ".")
+				if err != nil || len(files) != 0 {
+					t.Fatalf("empty directory: %v, %v", files, err)
+				}
+				return
+			}
 			got, err := fs.ReadFile(src.FS, name)
 			if err != nil || string(got) != data {
 				t.Fatal(string(got), err)
 			}
 			if tc.redirect != "" {
-				if apiCalls != 4 || downloads != 1 {
+				if apiCalls != 2 || downloads != 1 {
 					t.Fatalf("got %d API calls and %d archive downloads", apiCalls, downloads)
 				}
 				if _, err := fs.Stat(src.FS, "lib/helper.js"); err != nil {
