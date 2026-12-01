@@ -20,6 +20,7 @@ import (
 type Server struct {
 	Address         string
 	KnownHosts      string
+	Session         func(ssh.NewChannel)
 	Forward         func(string) (net.Conn, error)
 	IgnoreKeepalive bool
 	Config          *ssh.ServerConfig
@@ -115,6 +116,10 @@ func (s *Server) handle(raw net.Conn) {
 		}
 	}()
 	for ch := range channels {
+		if ch.ChannelType() == "session" && s.Session != nil {
+			go s.Session(ch)
+			continue
+		}
 		if ch.ChannelType() != "direct-tcpip" {
 			ch.Reject(ssh.UnknownChannelType, "unsupported")
 			continue

@@ -1,4 +1,4 @@
-// Package github loads migration directories using the GitHub.com REST API.
+// Package github loads migration directories using the GitHub.com REST API or Git over SSH.
 package github
 
 import (

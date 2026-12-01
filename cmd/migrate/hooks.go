@@ -20,6 +20,7 @@ import (
 	"github.com/exc-works/migrate/internal/logger"
 	"github.com/exc-works/migrate/internal/migrate"
 	"github.com/exc-works/migrate/internal/parser"
+	"github.com/exc-works/migrate/internal/process"
 	"github.com/exc-works/migrate/internal/script"
 	"github.com/exc-works/migrate/internal/source"
 )
@@ -238,7 +239,7 @@ func buildCommandHook(phase migrate.HookPhase, item config.HookConfig, log logge
 			cmd.Stdout = stdoutWriter
 			cmd.Stderr = stderrWriter
 
-			cleanupProcess := configureHookCommandProcess(cmd, defaultCommandWaitDelay)
+			cleanupProcess := process.Configure(cmd, defaultCommandWaitDelay)
 			err := cmd.Run()
 			if cleanupProcess != nil && err != nil {
 				cleanupProcess()

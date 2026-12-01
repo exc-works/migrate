@@ -73,29 +73,37 @@ func prepareSource(ctx context.Context, c *config.FileConfig) (source.MigrationS
 	defer cancel()
 	dir := strings.TrimPrefix(u.Path, "/")
 	if u.Scheme == "github" {
-		mode := c.GitHub.Mode
-		if override, ok := os.LookupEnv("MIGRATE_GITHUB_SOURCE_MODE"); ok {
-			mode = override
+		repo, subdir, _ := strings.Cut(dir, "/")
+		loc := githubsource.Location{
+			Owner:         u.Host,
+			Repo:          repo,
+			Directory:     strings.TrimSuffix(subdir, "/"),
+			Ref:           u.Fragment,
+			MaxTotalBytes: maxTotal,
+			MaxEntries:    maxEntries,
 		}
-		mode = cmp.Or(mode, githubsource.DefaultMode)
-		var maxArchive int64
-		if mode == githubsource.ModeZIP {
-			maxArchive, err = remoteSourceLimit(c.GitHub.MaxArchiveBytes, "github.max_archive_bytes", "MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES")
+		transport := c.GitHub.Transport
+		if override, ok := os.LookupEnv("MIGRATE_GITHUB_TRANSPORT"); ok {
+			transport = override
+		}
+		switch transport {
+		case "ssh":
+			return githubsource.OpenSSH(ctx, loc, githubsource.SSHOptions{Host: c.GitHub.SSH.Host})
+		case "", "api":
+		default:
+			return nil, errors.New("unsupported GitHub transport; choose api or ssh")
+		}
+		loc.Mode = c.GitHub.Mode
+		if override, ok := os.LookupEnv("MIGRATE_GITHUB_SOURCE_MODE"); ok {
+			loc.Mode = override
+		}
+		if cmp.Or(loc.Mode, githubsource.DefaultMode) == githubsource.ModeZIP {
+			loc.MaxArchiveBytes, err = remoteSourceLimit(c.GitHub.MaxArchiveBytes, "github.max_archive_bytes", "MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES")
 			if err != nil {
 				return nil, err
 			}
 		}
-		repo, subdir, _ := strings.Cut(dir, "/")
-		return githubsource.Open(ctx, &http.Client{Transport: githubAuth(os.Getenv("GITHUB_TOKEN"))}, githubsource.Location{
-			Mode:            mode,
-			MaxArchiveBytes: maxArchive,
-			MaxTotalBytes:   maxTotal,
-			MaxEntries:      maxEntries,
-			Owner:           u.Host,
-			Repo:            repo,
-			Directory:       strings.TrimSuffix(subdir, "/"),
-			Ref:             u.Fragment,
-		})
+		return githubsource.Open(ctx, &http.Client{Transport: githubAuth(os.Getenv("GITHUB_TOKEN"))}, loc)
 	}
 	if u.Fragment != "" {
 		return nil, errors.New("S3 migration prefixes do not support fragments")

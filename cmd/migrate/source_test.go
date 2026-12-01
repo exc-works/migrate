@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/exc-works/migrate/internal/config"
+	"github.com/exc-works/migrate/internal/testssh"
 )
 
 func TestRemoteCLIWorkflow(t *testing.T) {
@@ -184,4 +185,72 @@ func TestGitHubArchiveSettings(t *testing.T) {
 	check("MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES")
 	t.Setenv("MIGRATE_GITHUB_SOURCE_MODE", "invalid")
 	check("choose tree or zip")
+}
+
+func TestGitHubSSHMultiDatabase(t *testing.T) {
+	remote := testssh.NewGitRemote(t)
+	dir := t.TempDir()
+	repo := t.TempDir()
+	git := func(args ...string) string { return testssh.Git(t, repo, args...) }
+	git("init", "-q", "-b", "main", "--template=")
+	git("config", "user.name", "fixture")
+	git("config", "user.email", "fixture@example.invalid")
+	writeCLIFile(t, filepath.Join(repo, "db", "V1__items.sql"), "-- +migrate Up\nCREATE TABLE items(id INTEGER);\n", 0600)
+	git("add", ".")
+	git("commit", "-qm", "initial")
+	git("push", remote.Repo, "main")
+	a, b := filepath.Join(dir, "a.db"), filepath.Join(dir, "b.db")
+	data := fmt.Sprintf("dialect: sqlite\nmigration_source: github://example/demo/db#main\ngithub:\n  transport: ssh\n  ssh: {host: github-work}\ndata_sources:\n  a: {data_source_name: %q}\n  b: {data_source_name: %q}\n", a, b)
+	writeCLIFile(t, filepath.Join(dir, "migration_config.yml"), data, 0600)
+	t.Setenv("MIGRATE_GITHUB_SOURCE_MODE", "unused")
+	run := func(command string) error { _, _, err := runBatchTestCommand(t.Context(), dir, command); return err }
+	if err := run("create"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("up"); err != nil {
+		t.Fatal(err)
+	}
+	if n := remote.Uploads.Load(); n != 2 {
+		t.Fatalf("expected one ref lookup and fetch shared across both targets, got %d sessions", n)
+	}
+	writeCLIFile(t, filepath.Join(repo, "db", "V2__seed.sql"), "-- +migrate Up\nINSERT INTO items VALUES(1);\n", 0600)
+	git("add", ".")
+	git("commit", "-qm", "seed")
+	git("push", remote.Repo, "main")
+	// Switch the file setting back to API and select SSH for this deployment.
+	writeCLIFile(t, filepath.Join(dir, "migration_config.yml"), strings.Replace(data, "transport: ssh", "transport: api", 1), 0600)
+	t.Setenv("MIGRATE_GITHUB_TRANSPORT", "ssh")
+	known, err := os.ReadFile(remote.KnownHosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(remote.KnownHosts, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("up"); err == nil || !strings.Contains(err.Error(), "host key") {
+		t.Fatalf("expected source preparation failure: %v", err)
+	}
+	check := func(want int) {
+		t.Helper()
+		for _, file := range []string{a, b} {
+			db, err := sql.Open("sqlite", file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			err = db.QueryRow("SELECT count(*) FROM items").Scan(&count)
+			db.Close()
+			if err != nil || count != want {
+				t.Fatalf("got %d items, want %d: %v", count, want, err)
+			}
+		}
+	}
+	check(0)
+	if err := os.WriteFile(remote.KnownHosts, known, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("up"); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
 }

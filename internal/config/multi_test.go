@@ -260,8 +260,8 @@ func TestGitHubConfig(t *testing.T) {
 		want       GitHubConfig
 		wantErr    string
 	}{
-		{"config.yml", "github: {mode: zip, max_archive_bytes: 1234}", GitHubConfig{"zip", 1234}, ""},
-		{"config.json", `{"github":{"mode":"zip","max_archive_bytes":1234}}`, GitHubConfig{"zip", 1234}, ""},
+		{"config.yml", "github: {mode: zip, max_archive_bytes: 1234}", GitHubConfig{Mode: "zip", MaxArchiveBytes: 1234}, ""},
+		{"config.json", `{"github":{"mode":"zip","max_archive_bytes":1234}}`, GitHubConfig{Mode: "zip", MaxArchiveBytes: 1234}, ""},
 		{"config.json", `{}`, GitHubConfig{}, ""},
 		{"config.yml", "github: {max_archive_bytes: 0.5}", GitHubConfig{}, "github.max_archive_bytes"},
 		{"config.json", `{"github":{"max_archive_bytes":0.5}}`, GitHubConfig{}, "github.max_archive_bytes"},

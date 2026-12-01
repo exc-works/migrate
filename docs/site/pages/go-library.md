@@ -129,3 +129,5 @@ Set `MaxTotalBytes: 128 << 20` in `github.Location` or `s3.Location` to allow 12
 Set `Location.MaxEntries` on either provider to raise the default 10,000-entry limit for a large directory.
 
 By default, `github.Open` downloads one repository archive at the pinned commit. Set `Mode: github.ModeTree` in `github.Location` to fetch the selected blobs individually. Set `MaxArchiveBytes` to change the 256 MiB download limit. GitHub API calls use your authenticated client. The HTTPS download from `codeload.github.com` uses the default HTTP transport with a fresh request. The snapshot contains the selected directory as exported in the archive.
+
+Use `github.OpenSSH(ctx, loc, github.SSHOptions{})` to fetch through the runtime account's OpenSSH configuration. To select a configured Host alias, pass `github.SSHOptions{Host: "github-work"}`. The resulting source uses the same entry and content limits as API sources and can be shared by multiple services.

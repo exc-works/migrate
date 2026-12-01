@@ -382,3 +382,17 @@ github:
 When migrations occupy a small part of a large repository, set `github.mode` to `tree` to fetch those files individually, or run `MIGRATE_GITHUB_SOURCE_MODE=tree migrate up` for one deployment.
 
 ZIP mode downloads the whole repository at the resolved commit once, reads only the selected directory from the archive, and removes the temporary archive before migration. The archive download limit defaults to 256 MiB. Set `github.max_archive_bytes` or override it with `MIGRATE_GITHUB_SOURCE_MAX_ARCHIVE_BYTES` (bytes, zero selects the default). The selected directory still has its own entry and uncompressed size limits. ZIP uses the files and bytes present in the archive, including any omissions or substitutions from Git archive attributes. Choose `tree` when you need the original Git blobs.
+
+### GitHub over SSH
+
+Select SSH when the deployment account already has read access through OpenSSH:
+
+```yaml
+migration_source: "github://acme/payments/db/migrations#v1.8.0"
+github:
+  transport: ssh
+```
+
+The CLI runs Git and OpenSSH from PATH and reads the account's SSH configuration, agent and known hosts. Preconfigure trust for the GitHub host so verification can run non-interactively. If you normally use `git@github-work:acme/payments.git`, add `ssh: {host: github-work}` under `github`. The alias must resolve to `github.com` or `ssh.github.com`. No GitHub API token is needed.
+
+`MIGRATE_GITHUB_TRANSPORT=ssh` overrides the file setting for one deployment. The default transport is `api`. ZIP/tree mode and archive limits apply to API downloads. SSH shallow-fetches the requested ref into a temporary bare repository and reads the selected directory's original blobs, including files omitted from ZIP exports. Size the temporary disk for the fetched commit, which can include files outside the selected directory.
