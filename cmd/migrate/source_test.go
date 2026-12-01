@@ -33,7 +33,16 @@ func TestRemoteCLIWorkflow(t *testing.T) {
 		}
 		if r.URL.Query().Get("list-type") == "2" {
 			lists.Add(1)
-			if r.URL.Query().Get("prefix") != "release/" {
+			switch r.URL.Query().Get("prefix") {
+			case "unused/":
+				fmt.Fprint(w, "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>")
+				return
+			case "markers/":
+				fmt.Fprint(w, "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>markers/</Key></Contents></ListBucketResult>")
+				return
+			case "release/":
+				// Return the populated release below.
+			default:
 				http.Error(w, "unexpected prefix", 400)
 				return
 			}
@@ -85,6 +94,15 @@ func TestRemoteCLIWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("multi.json", "create")
+	for _, prefix := range []string{"unused/", "markers/"} {
+		write("empty.json", config.FileConfig{Dialect: "sqlite", DataSourceName: sources["a"].DataSourceName, MigrationSource: "s3://example/" + prefix})
+		run("empty.json", "up")
+		out, _, err := runBatchTestCommand(context.Background(), dir, "--config", "empty.json", "status", "--output", "json")
+		if err != nil || strings.TrimSpace(out) != "[]" {
+			t.Fatalf("empty source status: %q, %v", out, err)
+		}
+		run("empty.json", "down", "--all")
+	}
 	run("single.json", "up")
 	if _, _, err := runBatchTestCommand(context.Background(), dir, "--config", "multi.json", "up"); err == nil || !strings.Contains(err.Error(), "1 total bytes") {
 		t.Fatalf("file limit: %v", err)

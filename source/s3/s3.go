@@ -43,7 +43,6 @@ func Open(ctx context.Context, c Client, loc Location) (migrate.FSSource, error)
 		Prefix: aws.String(prefix),
 	}
 
-	count := 0
 	seen := map[string]bool{}
 	for {
 		page, err := c.ListObjectsV2(ctx, input)
@@ -78,7 +77,6 @@ func Open(ctx context.Context, c Client, loc Location) (migrate.FSSource, error)
 			if closeErr != nil {
 				return empty, errors.New("closing migration object failed")
 			}
-			count++
 		}
 		if !aws.ToBool(page.IsTruncated) {
 			break
@@ -95,9 +93,6 @@ func Open(ctx context.Context, c Client, loc Location) (migrate.FSSource, error)
 		}
 		seen[token] = true
 		input.ContinuationToken = page.NextContinuationToken
-	}
-	if count == 0 {
-		return empty, errors.New("empty S3 migration prefix")
 	}
 	if err := ctx.Err(); err != nil {
 		return empty, err
